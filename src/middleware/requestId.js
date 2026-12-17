@@ -1,14 +1,4 @@
-let uuidv4;
-try {
-  const { randomUUID } = require('crypto');
-  uuidv4 = () => randomUUID();
-} catch (e) {
-  try {
-    uuidv4 = require('uuid').v4;
-  } catch (err) {
-    uuidv4 = () => Math.random().toString(36).slice(2) + Date.now().toString(36);
-  }
-}
+const { randomUUID: uuidv4 } = require('crypto');
 
 const log = require('../utils/log');
 const correlationUtils = require("../utils/correlation");
