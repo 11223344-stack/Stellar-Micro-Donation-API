@@ -12,6 +12,10 @@ const router = express.Router();
 
 let _service = null;
 
+function getService() {
+  return typeof _service === 'function' ? _service() : _service;
+}
+
 const VALID_PATHS = ['/status', '/status/history', '/fees', '/ledger', '/metrics'];
 
 /**
@@ -27,9 +31,10 @@ function setService(service) {
  * Returns current network health. Publicly accessible, cached 30 seconds.
  */
 router.get('/status', (req, res) => {
-  if (!_service) return res.status(503).json({ success: false, error: 'NetworkStatusService not initialised' });
+  const service = getService();
+  if (!service) return res.status(503).json({ success: false, error: 'NetworkStatusService not initialised' });
 
-  const raw = _service.getStatus();
+  const raw = service.getStatus();
   const status = !raw.connected ? 'down' : raw.degraded ? 'degraded' : 'healthy';
 
   res.set('Cache-Control', 'public, max-age=30');
@@ -50,8 +55,9 @@ router.get('/status', (req, res) => {
  * Returns status snapshots from the last 24 hours.
  */
 router.get('/status/history', (req, res) => {
-  if (!_service) return res.status(503).json({ error: 'NetworkStatusService not initialised' });
-  res.json({ history: _service.getHistory() });
+  const service = getService();
+  if (!service) return res.status(503).json({ error: 'NetworkStatusService not initialised' });
+  res.json({ history: service.getHistory() });
 });
 
 /**
@@ -59,9 +65,10 @@ router.get('/status/history', (req, res) => {
  * Returns current fee statistics from NetworkStatusService.
  */
 router.get('/fees', (req, res) => {
-  if (!_service) return res.status(503).json({ success: false, error: 'NetworkStatusService not initialised' });
+  const service = getService();
+  if (!service) return res.status(503).json({ success: false, error: 'NetworkStatusService not initialised' });
 
-  const raw = _service.getStatus();
+  const raw = service.getStatus();
 
   res.set('Cache-Control', 'public, max-age=30');
   res.json({
@@ -80,9 +87,10 @@ router.get('/fees', (req, res) => {
  * Returns latest ledger info derived from NetworkStatusService.
  */
 router.get('/ledger', (req, res) => {
-  if (!_service) return res.status(503).json({ success: false, error: 'NetworkStatusService not initialised' });
+  const service = getService();
+  if (!service) return res.status(503).json({ success: false, error: 'NetworkStatusService not initialised' });
 
-  const raw = _service.getStatus();
+  const raw = service.getStatus();
 
   res.set('Cache-Control', 'public, max-age=30');
   res.json({
@@ -101,9 +109,10 @@ router.get('/ledger', (req, res) => {
  * Returns Prometheus-style metrics derived from NetworkStatusService.
  */
 router.get('/metrics', (req, res) => {
-  if (!_service) return res.status(503).json({ success: false, error: 'NetworkStatusService not initialised' });
+  const service = getService();
+  if (!service) return res.status(503).json({ success: false, error: 'NetworkStatusService not initialised' });
 
-  const raw = _service.getStatus();
+  const raw = service.getStatus();
 
   res.set('Cache-Control', 'no-store');
   res.json({

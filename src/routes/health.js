@@ -28,23 +28,15 @@ const { getStoreStatus } = require('../models/transaction');
  * @returns {{ health: Function, live: Function, ready: Function }}
  */
 function createHealthHandlers(services = {}) {
-  const {
-    stellarService,
-    networkStatusService,
-    recurringDonationScheduler,
-    transactionSyncScheduler,
-    serviceAccountBalanceMonitor,
-  } = services;
-
   const health = asyncHandler(async (req, res) => {
     try {
       const isAdmin = req.apiKey?.role === 'admin' || req.user?.role === 'admin';
       const verbose = req.query.verbose === 'true' && isAdmin;
 
       const result = await HealthCheckService.getFullHealth(
-        stellarService,
-        networkStatusService,
-        recurringDonationScheduler,
+        services.stellarService,
+        services.networkStatusService,
+        services.recurringDonationScheduler,
         verbose
       );
 
@@ -58,11 +50,11 @@ function createHealthHandlers(services = {}) {
       result.stellarEnvironment = stellarConfig.environment || 'testnet';
       result.stellarNetwork = stellarConfig.network || 'testnet';
       result.requestId = req.id;
-      if (transactionSyncScheduler) {
-        result.transactionSync = transactionSyncScheduler.getSyncStatus();
+      if (services.transactionSyncScheduler) {
+        result.transactionSync = services.transactionSyncScheduler.getSyncStatus();
       }
-      if (serviceAccountBalanceMonitor) {
-        result.serviceAccountBalance = serviceAccountBalanceMonitor.getStatus();
+      if (services.serviceAccountBalanceMonitor) {
+        result.serviceAccountBalance = services.serviceAccountBalanceMonitor.getStatus();
       }
       return res.status(result.status === 'healthy' ? 200 : 503).json(result);
     } catch (err) {
@@ -100,7 +92,7 @@ function createHealthHandlers(services = {}) {
     }
     try {
       const readiness = await HealthCheckService.getReadiness(
-        stellarService, networkStatusService, recurringDonationScheduler
+        services.stellarService, services.networkStatusService, services.recurringDonationScheduler
       );
       if (readiness.ready) {
         return res.status(200).json({ status: 'ready', timestamp: readiness.timestamp });

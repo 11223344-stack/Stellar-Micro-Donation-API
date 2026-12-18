@@ -100,19 +100,14 @@ function scheduleHorizonRetry(checkHorizon, attempt = 1) {
 async function startServer(app, overrideServices = {}) {
   try {
     // ── Service container ────────────────────────────────────────────────────
-    const stellarService = overrideServices.stellarService || serviceContainer.getStellarService();
-    const reconciliationService = overrideServices.reconciliationService || serviceContainer.getTransactionReconciliationService();
-    const recurringDonationScheduler = overrideServices.recurringDonationScheduler || serviceContainer.getRecurringDonationScheduler();
-    const networkStatusService = overrideServices.networkStatusService || serviceContainer.getNetworkStatusService();
-    const transactionSyncScheduler = overrideServices.transactionSyncScheduler || serviceContainer.getTransactionSyncScheduler();
-    const serviceAccountBalanceMonitor = overrideServices.serviceAccountBalanceMonitor || serviceContainer.getServiceAccountBalanceMonitor();
-
-    // Wire network status service into the network route (must happen before requests)
-    const { setService: setNetworkService } = require('../routes/network');
-    setNetworkService(networkStatusService);
-
-    // Wire health-check dependencies into routes (routes.js reads services from here)
-    app._services = { stellarService, networkStatusService, recurringDonationScheduler, transactionSyncScheduler, reconciliationService };
+    const services = app.locals.routeServices || {};
+    Object.assign(services, overrideServices);
+    const stellarService = services.stellarService || serviceContainer.getStellarService();
+    const reconciliationService = services.reconciliationService || serviceContainer.getTransactionReconciliationService();
+    const recurringDonationScheduler = services.recurringDonationScheduler || serviceContainer.getRecurringDonationScheduler();
+    const networkStatusService = services.networkStatusService || serviceContainer.getNetworkStatusService();
+    const transactionSyncScheduler = services.transactionSyncScheduler || serviceContainer.getTransactionSyncScheduler();
+    const serviceAccountBalanceMonitor = services.serviceAccountBalanceMonitor || serviceContainer.getServiceAccountBalanceMonitor();
 
     await logStartupDiagnostics();
 

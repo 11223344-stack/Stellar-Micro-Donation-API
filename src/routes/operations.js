@@ -105,10 +105,11 @@ const auditLogs = asyncHandler(async (req, res, next) => {
 function createReconcileHandler(reconciliationService) {
   return asyncHandler(async (req, res, next) => {
     try {
-      if (reconciliationService.reconciliationInProgress) {
+      const service = typeof reconciliationService === 'function' ? reconciliationService() : reconciliationService;
+      if (service.reconciliationInProgress) {
         return res.status(409).json({ success: false, error: 'Reconciliation already in progress' });
       }
-      const result = await reconciliationService.reconcile();
+      const result = await service.reconcile();
       res.json({ success: true, message: 'Reconciliation complete', data: result, timestamp: new Date().toISOString() });
     } catch (error) {
       next(error);
@@ -119,13 +120,14 @@ function createReconcileHandler(reconciliationService) {
 function createOrphanedTransactionsHandler(reconciliationService) {
   return asyncHandler(async (req, res, next) => {
     try {
+      const service = typeof reconciliationService === 'function' ? reconciliationService() : reconciliationService;
       const rows = await Database.query(
         'SELECT id, senderId, receiverId, amount, memo, timestamp, stellar_tx_id FROM transactions WHERE is_orphan = 1 ORDER BY timestamp DESC',
         []
       );
       res.json({
         success: true,
-        data: { count: rows.length, transactions: rows, lifetimeDetected: reconciliationService.getOrphanedTransactionCount() },
+        data: { count: rows.length, transactions: rows, lifetimeDetected: service.getOrphanedTransactionCount() },
         timestamp: new Date().toISOString(),
       });
     } catch (error) { next(error); }
@@ -135,7 +137,8 @@ function createOrphanedTransactionsHandler(reconciliationService) {
 function createSyncHandler(transactionSyncScheduler) {
   return asyncHandler(async (req, res, next) => {
     try {
-      const result = await transactionSyncScheduler.syncAllWallets();
+      const scheduler = typeof transactionSyncScheduler === 'function' ? transactionSyncScheduler() : transactionSyncScheduler;
+      const result = await scheduler.syncAllWallets();
       res.json({ success: true, message: 'Transaction sync complete', data: result });
     } catch (error) { next(error); }
   });

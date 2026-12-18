@@ -254,7 +254,6 @@ function mountOptional(name, mount) {
  *             afterAdminGuard:  Array<{method: string, path: string, middleware: Function[], handler: Function}> }}
  */
 function buildEndpointTable(services = {}) {
-  const { reconciliationService, transactionSyncScheduler } = services;
   const health = createHealthHandlers(services);
   const adminOnly = () => [rbac.requireAdmin()];
   const adminWrite = () => [rbac.requireAdmin(), payloadSizeLimiter(ENDPOINT_LIMITS.admin)];
@@ -282,19 +281,19 @@ function buildEndpointTable(services = {}) {
     { method: 'get', path: '/admin/suspicious-patterns', middleware: adminOnly(), handler: operations.suspiciousPatterns },
   ];
 
-  if (reconciliationService) {
-    const reconcile = operations.createReconcileHandler(reconciliationService);
+  if (services.reconciliationService) {
+    const reconcile = operations.createReconcileHandler(() => services.reconciliationService);
     afterAdminGuard.push(
       { method: 'post', path: '/admin/reconcile',              middleware: adminWrite(), handler: reconcile },
       { method: 'get',  path: '/admin/orphaned-transactions',  middleware: adminOnly(),
-        handler: operations.createOrphanedTransactionsHandler(reconciliationService) },
+        handler: operations.createOrphanedTransactionsHandler(() => services.reconciliationService) },
     );
   }
 
-  if (transactionSyncScheduler) {
+  if (services.transactionSyncScheduler) {
     afterAdminGuard.push(
       { method: 'post', path: '/admin/sync', middleware: adminWrite(),
-        handler: operations.createSyncHandler(transactionSyncScheduler) },
+        handler: operations.createSyncHandler(() => services.transactionSyncScheduler) },
     );
   }
 
@@ -326,12 +325,13 @@ function mountEndpoints(app, endpoints) {
  */
 function mountRoutes(app, services = {}) {
   const { networkStatusService, feeBumpService } = services;
+  app.locals.routeServices = services;
 
   // Every replica registers the same inbound webhook sources from config (#1786).
   registerWebhookSourcesFromConfig();
 
   // Network route needs a service reference injected at mount time
-  if (networkStatusService) setNetworkService(networkStatusService);
+  if (networkStatusService) setNetworkService(() => services.networkStatusService);
 
   // ── /api/v1 versioned router ────────────────────────────────────────────────
   const apiV1 = express.Router();
