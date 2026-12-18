@@ -16,7 +16,7 @@ const asyncHandler = require('../utils/asyncHandler');
 const { payloadSizeLimiter, ENDPOINT_LIMITS } = require('../middleware/payloadSizeLimiter');
 const { requireApiKey } = require('../middleware/apiKey');
 const { decodeTransactionRateLimiter } = require('../middleware/rateLimiter');
-const { XdrInspector } = require('../services/stellar/xdrInspector');
+const { inspectXdr } = require('../utils/xdrInspector');
 const config = require('../config');
 
 /**
@@ -42,7 +42,7 @@ router.post(
 
       let breakdown;
       try {
-        breakdown = XdrInspector.decodeTransaction(xdr, networkPassphrase);
+        breakdown = inspectXdr(xdr, { networkPassphrase });
       } catch (err) {
         // Clear parse error as requested - never 500
         log.warn('TOOLS', 'Failed to parse XDR', { error: err.message });

@@ -15,10 +15,8 @@
 
 const express = require('express');
 
-const { XdrInspector } = require('../../utils/xdrInspector');
+const { inspectXdr } = require('../../utils/xdrInspector');
 const { requireAdmin } = require('../../middleware/auth');
-const { validate } = require('../../middleware/validation');
-const { decodeXdrSchema } = require('../../schemas/xdr');
 
 const router = express.Router();
 
@@ -31,16 +29,14 @@ const router = express.Router();
 router.post(
   '/decode-xdr',
   requireAdmin,
-  validate(decodeXdrSchema),
   async (req, res, next) => {
     try {
       const { xdr, networkPassphrase } = req.body;
-
-      const result = await XdrInspector.inspect(xdr, {
+      if (typeof xdr !== 'string' || !xdr.trim()) {
+        return res.status(400).json({ success: false, error: 'xdr is required' });
+      }
+      const result = inspectXdr(xdr, {
         networkPassphrase,
-        // Admin callers may request the full, unbounded decode.
-        maxOperations: Infinity,
-        maxDepth: Infinity,
       });
 
       return res.json({ success: true, data: result });
