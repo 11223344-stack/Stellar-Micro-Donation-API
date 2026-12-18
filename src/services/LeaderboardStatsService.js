@@ -405,22 +405,20 @@ class StatsService {
    * @returns {Object} { startDate, endDate }
    */
   static getDateRangeForPeriod(period) {
+    const { startOfUtcDay, addUtcDays, addUtcMonths } = require('../utils/timeWindows');
     const now = new Date();
     const endDate = new Date(now);
     let startDate;
 
     switch (period) {
       case 'daily':
-        startDate = new Date(now);
-        startDate.setHours(0, 0, 0, 0);
+        startDate = startOfUtcDay(now);
         break;
       case 'weekly':
-        startDate = new Date(now);
-        startDate.setDate(startDate.getDate() - 7);
+        startDate = addUtcDays(now, -7);
         break;
       case 'monthly':
-        startDate = new Date(now);
-        startDate.setMonth(startDate.getMonth() - 1);
+        startDate = addUtcMonths(now, -1);
         break;
       case 'all':
       default:
