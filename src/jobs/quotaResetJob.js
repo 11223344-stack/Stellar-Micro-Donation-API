@@ -44,7 +44,7 @@ function startQuotaResetJob() {
  */
 async function checkAndResetQuotas() {
   try {
-    const isLeader = await leaderElection.acquireLease(LOCK_NAME, QUOTA_CHECK_INTERVAL_MS * 2);
+    const isLeader = await leaderElection.acquireLease(LOCK_NAME, QUOTA_CHECK_INTERVAL_MS * 2, { onError: 'allow' });
     if (!isLeader) return;
 
     const resetCount = await resetExpiredQuotas();

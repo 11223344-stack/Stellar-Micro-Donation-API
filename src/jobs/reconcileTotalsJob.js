@@ -26,7 +26,7 @@ let _timerHandle = null;
 const _repo = new DonationTotalsRepository();
 
 async function runOnce() {
-  const isLeader = await leaderElection.acquireLease(LOCK_NAME, DEFAULT_INTERVAL_MS * 2);
+  const isLeader = await leaderElection.acquireLease(LOCK_NAME, DEFAULT_INTERVAL_MS * 2, { onError: 'allow' });
   if (!isLeader) {
     log.debug('RECONCILE_TOTALS_JOB', 'Skipping reconciliation tick — lease held by another instance');
     return;
