@@ -6,7 +6,9 @@ services:
       dockerfile: Dockerfile
     ports:
       - '3000:3000'
-    # Use secrets from files instead of environment variables
+    # Use secrets from files instead of environment variables. Before
+    # LEGACY_API_KEYS_DISABLED_AFTER, provision equivalent database-backed
+    # keys and remove api_keys from this service's secret list below.
     # Secrets are mounted as read-only files in /run/secrets/
     secrets:
       - encryption_key
