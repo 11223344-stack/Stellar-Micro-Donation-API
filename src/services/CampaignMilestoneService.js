@@ -121,21 +121,19 @@ class CampaignMilestoneService extends EventEmitter {
     }
 
     try {
-      // Import email service dynamically to avoid circular dependency
-      const emailService = require('../utils/emailService');
-      
-      if (!emailService || typeof emailService.sendMilestoneNotification !== 'function') {
+      if (typeof this.emailService?.sendMilestoneNotification !== 'function') {
         log.warn('CAMPAIGN_MILESTONE', 'Email service not available for milestone notification');
         return false;
       }
 
-      await emailService.sendMilestoneNotification({
+      const sent = await this.emailService.sendMilestoneNotification({
         to: milestone.notificationEmail,
         campaignName: milestone.campaignName,
         milestonePercent: milestone.percent,
         currentAmount: milestone.currentAmount,
         goalAmount: milestone.goalAmount,
       });
+      if (!sent) return false;
 
       log.info('CAMPAIGN_MILESTONE', 'Milestone email sent', {
         campaignId: milestone.campaignId,
