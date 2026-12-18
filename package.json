@@ -60,6 +60,7 @@
     "check:no-placeholders": "node scripts/check-no-placeholders.js",
     "check:test-naming": "node scripts/check-test-naming.js",
     "check:docs": "node scripts/check-docs.js",
+    "check:node-docs": "node scripts/check-node-doc-version.js",
     "check:i18n-orphans": "node scripts/check-i18n-orphans.js",
     "check:parse": "node scripts/check-parse.js",
     "check:no-silent-catch": "node scripts/check-no-silent-catch.js",

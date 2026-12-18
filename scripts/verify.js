@@ -26,6 +26,7 @@ const STEPS = [
   'validate:rbac',
   'check:orphans',
   'check:docs',
+  'check:node-docs',
   'openapi:check',
   'changelog:check',
   'typecheck',

@@ -34,7 +34,10 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ## Bare Metal / VPS
 
 ```bash
-# 1. Install Node.js 18+
+# 1. Install Node.js 24 (see .nvmrc)
+
+Webhook retry rows remain persisted during graceful shutdown and are resumed by
+the retry worker after the next startup. Shutdown does not emit synthetic webhook events.
 curl -fsSL https://deb.nodesource.com/setup_18.x | sudo -E bash -
 sudo apt-get install -y nodejs
 
