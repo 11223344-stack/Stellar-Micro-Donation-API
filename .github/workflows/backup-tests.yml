@@ -43,3 +43,16 @@ jobs:
           NODE_ENV: test
           ENCRYPTION_KEY: test_encryption_key_0000000000000000000000000000000000000000000000000000000000000000
           API_KEYS: test_key_1,test_key_2
+
+  notify-scheduled-failure:
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    needs: [backup-tests]
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/notify-scheduled-failure
+        with:
+          workflow-name: Backup and Restore Tests
+          status: ${{ needs.backup-tests.result }}
