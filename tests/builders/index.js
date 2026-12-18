@@ -7,8 +7,8 @@
  * Import all builders from a single location for cleaner test files.
  * 
  * @example
- * const { WalletBuilder, DonationRequestBuilder, ApiRequestBuilder } = require('./builders');
- * const { uniqueId, uniquePublicKey } = require('./builders');
+ * const { WalletBuilder, DonationRequestBuilder, ApiRequestBuilder } = require('../builders');
+ * const { uniqueId, uniquePublicKey } = require('../builders');
  */
 
 const WalletBuilder = require('./WalletBuilder');

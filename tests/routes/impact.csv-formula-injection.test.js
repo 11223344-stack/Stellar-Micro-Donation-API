@@ -6,11 +6,11 @@
 const request = require('supertest');
 const express = require('express');
 
-jest.mock('../../src/services/ImpactService', () => ({
+jest.mock('../../src/services/ImpactMetricService', () => ({
   getImpactStats: jest.fn(),
 }));
 
-const ImpactService = require('../../src/services/ImpactService');
+const ImpactService = require('../../src/services/ImpactMetricService');
 
 describe('Impact CSV export - formula injection protection (#1113)', () => {
   let app;
