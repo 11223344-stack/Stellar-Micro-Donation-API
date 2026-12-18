@@ -3,12 +3,11 @@
 const express = require('express');
 const router = express.Router();
 
-const i18nController = require('../../controllers/i18nController');
 const { requireAdmin } = require('../../middleware/auth');
 const { requireAdminTOTP } = require('../../middleware/adminTOTP');
-const retentionService = require('../../services/retentionService');
+const retentionService = require('../../services/RetentionService');
 const MemoReencryptionJob = require('../../jobs/memoReencryptionJob');
-const logger = require('../../utils/logger');
+const logger = require('../../utils/log');
 
 // Single process-wide job instance so status/progress is observable and a
 // restart resumes from the DB (memos already at the active key version are
@@ -18,16 +17,6 @@ function getMemoReencryptionJob() {
   if (!memoReencryptionJob) memoReencryptionJob = new MemoReencryptionJob();
   return memoReencryptionJob;
 }
-
-// ---------------------------------------------------------------------------
-// i18n admin routes
-// ---------------------------------------------------------------------------
-
-router.get('/i18n/locales', requireAdmin, i18nController.listLocales);
-router.get('/i18n/translations/:locale', requireAdmin, i18nController.getTranslations);
-router.put('/i18n/translations/:locale', requireAdmin, i18nController.updateTranslations);
-router.post('/i18n/translations/:locale/validate', requireAdmin, i18nController.validateTranslations);
-router.post('/i18n/cache/clear', requireAdmin, i18nController.clearCache);
 
 // ---------------------------------------------------------------------------
 // Retention status

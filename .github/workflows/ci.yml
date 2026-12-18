@@ -85,6 +85,7 @@ jobs:
           node-version-file: .nvmrc
           cache: 'npm'
       - run: npm ci
+      - run: npm run check:import-case
       # ADR-004: no float arithmetic on money. Fails on findings beyond the
       # KNOWN_FLOAT_MONEY baseline in the script.
       - run: npm run check:no-float-money

@@ -19,6 +19,7 @@ const STEPS = [
   'check:declared-deps',
   'check:test-naming',
   'check:isolation',
+  'check:import-case',
   'check:i18n-orphans',
   'check:no-silent-catch',
   'check:no-tracked-artifacts',
