@@ -10,6 +10,7 @@
 const Database = require('../utils/database');
 const log = require('../utils/log');
 const EventEmitter = require('events');
+const WebhookEmailNotificationService = require('./WebhookEmailNotificationService');
 
 /** Milestone percentages we track */
 const MILESTONES = [
@@ -22,6 +23,7 @@ const MILESTONES = [
 class CampaignMilestoneService extends EventEmitter {
   constructor() {
     super();
+    this.emailService = new WebhookEmailNotificationService();
     
     // Wire up webhook delivery when milestones are reached
     this.on('campaign.milestone_reached', async (eventData) => {
