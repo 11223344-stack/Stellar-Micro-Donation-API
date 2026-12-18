@@ -22,6 +22,8 @@ jobs:
           node-version-file: .nvmrc
           cache: 'npm'
       - run: npm ci
+      - name: Parse central configuration module
+        run: node --check src/config/index.js
       - run: npm run boot-guard
         env:
           NODE_ENV: test
