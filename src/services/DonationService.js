@@ -16,6 +16,7 @@ const Transaction = require('../models/transaction');
 const encryption = require('../utils/encryption');
 const { STROOPS_PER_XLM } = require('../constants');
 const { toStroops, fromStroops } = require('../utils/money');
+const { convertToStroops } = require('../utils/currencyConversion');
 const donationValidator = require('../utils/donationValidator');
 const memoValidator = require('../utils/memoValidator');
 const { calculateAnalyticsFee } = require('../utils/feeCalculator');
@@ -157,19 +158,32 @@ class DonationService {
       const onChain = result.transaction;
 
       if (onChain) {
-        // Compare amount (tolerant of string/number and rounding to 7 decimals)
-        const onChainAmount = parseFloat(onChain.amount);
-        const donationAmount = parseFloat(donation.amount);
-        if (!isNaN(onChainAmount) && !isNaN(donationAmount)) {
-          const tolerance = Number(process.env.OVERPAYMENT_TOLERANCE_XLM || '0.01');
-          if (onChainAmount < donationAmount - tolerance) {
+        // Compare amounts in integer stroops so 7-decimal values never drift.
+        let onChainStroops = null;
+        let donationStroops = null;
+        try {
+          onChainStroops = toStroops(onChain.amount);
+        } catch (_) { /* unparseable on-chain amount — skip comparison */ }
+        try {
+          donationStroops = toStroops(donation.amount);
+        } catch (_) { /* unparseable stored amount — skip comparison */ }
+
+        if (onChainStroops !== null && donationStroops !== null) {
+          const toleranceStroops = toStroops(process.env.OVERPAYMENT_TOLERANCE_XLM || '0.01');
+          if (onChainStroops < donationStroops - toleranceStroops) {
             throw new ValidationError(
-              `Transaction amount mismatch: on-chain ${onChainAmount}, donation record ${donationAmount}`,
-              { donationId, onChainAmount, donationAmount },
+              `Transaction amount mismatch: on-chain ${fromStroops(onChainStroops)}, donation record ${fromStroops(donationStroops)}`,
+              {
+                donationId,
+                onChainAmount: fromStroops(onChainStroops),
+                donationAmount: fromStroops(donationStroops),
+              },
               'VERIFICATION_FAILED'
             );
           }
-          if (onChainAmount > donationAmount + tolerance) {
+          if (onChainStroops > donationStroops + toleranceStroops) {
+            const onChainAmount = fromStroops(onChainStroops);
+            const donationAmount = fromStroops(donationStroops);
             const overpayment = buildOverpaymentRecord(onChainAmount, donationAmount, 0);
             donation.overpaymentFlagged = true;
             donation.overpaymentDetails = overpayment;
@@ -1842,6 +1856,26 @@ class DonationService {
 
     const results = new Array(donations.length);
 
+    // Fetch one exchange rate per non-XLM currency for the whole batch so every
+    // item in the same currency is priced identically (#2230).
+    const batchCurrencies = new Set(
+      donations
+        .map(d => (d.currency || 'XLM').toUpperCase())
+        .filter(c => c !== 'XLM')
+    );
+    const batchRates = new Map();
+    await Promise.all([...batchCurrencies].map(async (currency) => {
+      try {
+        const rate = await priceOracle.getRate(currency);
+        batchRates.set(currency, rate);
+      } catch (err) {
+        log.warn('DONATION_SERVICE', 'Failed to fetch batch exchange rate', {
+          currency,
+          error: err.message,
+        });
+      }
+    }));
+
     await Promise.all([...groups.values()].map(async (group) => {
       // Resolve & validate each donation in the group
       const prepared = [];
@@ -1850,16 +1884,41 @@ class DonationService {
           const sanitizedDonor = d.donor ? sanitizeIdentifier(d.donor) : 'Anonymous';
           const sanitizedRecipient = sanitizeIdentifier(d.recipient);
           const normalizedCurrency = (d.currency || 'XLM').toUpperCase();
-          let xlmAmount = parseFloat(d.amount);
 
-          if (normalizedCurrency !== 'XLM') {
-            xlmAmount = await priceOracle.convertToXLM(d.amount, normalizedCurrency);
+          // Parse the requested amount into integer stroops (no float math).
+          const quoteStroops = toStroops(d.amount);
+          if (quoteStroops <= 0) {
+            throw new ValidationError('Amount must be positive');
           }
 
+          let xlmStroops;
+          let rate = null;
+          if (normalizedCurrency === 'XLM') {
+            xlmStroops = quoteStroops;
+          } else {
+            rate = batchRates.get(normalizedCurrency);
+            if (rate === undefined || rate === null) {
+              throw new ValidationError(`Currency conversion failed: no rate available for ${normalizedCurrency}`);
+            }
+            // Integer conversion, rounding down to the stroop.
+            xlmStroops = convertToStroops(quoteStroops, rate);
+          }
+
+          const xlmAmount = fromStroops(xlmStroops);
           this.validateDonationAmount(xlmAmount, sanitizedDonor);
           const memoResult = this.validateAndSanitizeMemo(d.memo);
 
-          prepared.push({ d, sanitizedDonor, sanitizedRecipient, xlmAmount, memo: memoResult.sanitized });
+          prepared.push({
+            d,
+            sanitizedDonor,
+            sanitizedRecipient,
+            xlmAmount,
+            xlmStroops,
+            quoteCurrency: normalizedCurrency,
+            quoteAmount: fromStroops(quoteStroops),
+            rate,
+            memo: memoResult.sanitized,
+          });
         } catch (err) {
           results[d.index] = { index: d.index, success: false, error: { code: err.code || 'VALIDATION_ERROR', message: err.message } };
         }
@@ -1899,8 +1958,11 @@ class DonationService {
           const feeCalc = calculateAnalyticsFee(p.xlmAmount);
           const transaction = Transaction.create({
             amount: p.xlmAmount,
-            originalAmount: (p.d.currency || 'XLM').toUpperCase() !== 'XLM' ? p.d.amount : undefined,
-            originalCurrency: (p.d.currency || 'XLM').toUpperCase() !== 'XLM' ? (p.d.currency).toUpperCase() : undefined,
+            originalAmount: p.quoteCurrency !== 'XLM' ? p.quoteAmount : undefined,
+            originalCurrency: p.quoteCurrency !== 'XLM' ? p.quoteCurrency : undefined,
+            quoteCurrency: p.quoteCurrency,
+            quoteAmount: p.quoteAmount,
+            rate: p.rate,
             donor: p.sanitizedDonor,
             recipient: p.sanitizedRecipient,
             memo: p.memo,
@@ -1940,8 +2002,11 @@ class DonationService {
             const feeCalc = calculateAnalyticsFee(p.xlmAmount);
             const transaction = Transaction.create({
               amount: p.xlmAmount,
-              originalAmount: (p.d.currency || 'XLM').toUpperCase() !== 'XLM' ? p.d.amount : undefined,
-              originalCurrency: (p.d.currency || 'XLM').toUpperCase() !== 'XLM' ? (p.d.currency).toUpperCase() : undefined,
+              originalAmount: p.quoteCurrency !== 'XLM' ? p.quoteAmount : undefined,
+              originalCurrency: p.quoteCurrency !== 'XLM' ? p.quoteCurrency : undefined,
+              quoteCurrency: p.quoteCurrency,
+              quoteAmount: p.quoteAmount,
+              rate: p.rate,
               donor: p.sanitizedDonor,
               recipient: p.sanitizedRecipient,
               memo: p.memo,
@@ -2053,16 +2118,24 @@ class DonationService {
       throw new ValidationError('startDate must not be after endDate', null, ERROR_CODES.INVALID_REQUEST);
     }
 
-    const minAmt = minAmount !== undefined ? parseFloat(minAmount) : null;
-    const maxAmt = maxAmount !== undefined ? parseFloat(maxAmount) : null;
-
-    if (minAmt !== null && isNaN(minAmt)) {
-      throw new ValidationError('Invalid minAmount', null, ERROR_CODES.INVALID_REQUEST);
+    // Parse amount bounds as integer stroops so 7-decimal filters compare exactly.
+    let minAmtStroops = null;
+    let maxAmtStroops = null;
+    if (minAmount !== undefined && minAmount !== null && minAmount !== '') {
+      try {
+        minAmtStroops = toStroops(minAmount);
+      } catch (_) {
+        throw new ValidationError('Invalid minAmount', null, ERROR_CODES.INVALID_REQUEST);
+      }
     }
-    if (maxAmt !== null && isNaN(maxAmt)) {
-      throw new ValidationError('Invalid maxAmount', null, ERROR_CODES.INVALID_REQUEST);
+    if (maxAmount !== undefined && maxAmount !== null && maxAmount !== '') {
+      try {
+        maxAmtStroops = toStroops(maxAmount);
+      } catch (_) {
+        throw new ValidationError('Invalid maxAmount', null, ERROR_CODES.INVALID_REQUEST);
+      }
     }
-    if (minAmt !== null && maxAmt !== null && minAmt > maxAmt) {
+    if (minAmtStroops !== null && maxAmtStroops !== null && minAmtStroops > maxAmtStroops) {
       throw new ValidationError('minAmount must not be greater than maxAmount', null, ERROR_CODES.INVALID_REQUEST);
     }
 
@@ -2079,8 +2152,16 @@ class DonationService {
     let result = transactions.filter(tx => {
       if (start && new Date(tx.timestamp) < start) return false;
       if (end && new Date(tx.timestamp) > end) return false;
-      if (minAmt !== null && tx.amount < minAmt) return false;
-      if (maxAmt !== null && tx.amount > maxAmt) return false;
+      if (minAmtStroops !== null || maxAmtStroops !== null) {
+        let txStroops;
+        try {
+          txStroops = toStroops(tx.amount);
+        } catch (_) {
+          return false;
+        }
+        if (minAmtStroops !== null && txStroops < minAmtStroops) return false;
+        if (maxAmtStroops !== null && txStroops > maxAmtStroops) return false;
+      }
       if (status && Array.isArray(status) ? !status.includes(tx.status) : (status && tx.status !== status)) return false;
       if (donorLower && !(tx.donor || '').toLowerCase().includes(donorLower)) return false;
       if (recipientLower && !(tx.recipient || '').toLowerCase().includes(recipientLower)) return false;
@@ -2097,7 +2178,13 @@ class DonationService {
     // Precompute sort keys once so the comparator avoids per-comparison Date parsing.
     const sortKey = (tx) => {
       if (sortBy === 'timestamp') return new Date(tx.timestamp).getTime();
-      if (sortBy === 'amount') return Number(tx.amount);
+      if (sortBy === 'amount') {
+        try {
+          return toStroops(tx.amount);
+        } catch (_) {
+          return 0;
+        }
+      }
       return String(tx[sortBy] || '');
     };
     result = result
@@ -2269,17 +2356,23 @@ class DonationService {
     for (const tx of publicTransactions) {
       const key = tx.donor || 'Anonymous';
       if (!donorMap.has(key)) {
-        donorMap.set(key, { donor: key, totalDonated: 0, donationCount: 0 });
+        donorMap.set(key, { donor: key, totalStroops: 0, donationCount: 0 });
       }
       const entry = donorMap.get(key);
-      entry.totalDonated += parseFloat(tx.amount) || 0;
+      try {
+        entry.totalStroops += toStroops(tx.amount);
+      } catch (_) { /* skip unparseable amount */ }
       entry.donationCount += 1;
     }
 
     return Array.from(donorMap.values())
-      .sort((a, b) => b.totalDonated - a.totalDonated)
+      .sort((a, b) => (b.totalStroops > a.totalStroops ? 1 : b.totalStroops < a.totalStroops ? -1 : 0))
       .slice(0, limit)
-      .map(d => ({ ...d, totalDonated: +d.totalDonated.toFixed(7) }));
+      .map(d => ({
+        donor: d.donor,
+        totalDonated: fromStroops(d.totalStroops),
+        donationCount: d.donationCount,
+      }));
   }
 
   /**

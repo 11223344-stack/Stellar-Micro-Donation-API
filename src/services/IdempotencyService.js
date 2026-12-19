@@ -249,6 +249,17 @@ class IdempotencyService {
   }
 
   /**
+   * Ensure the expiry index exists so cleanupExpired() can use it.
+   * @returns {Promise<void>}
+   */
+  async ensureExpiryIndex() {
+    await Database.run(
+      `CREATE INDEX IF NOT EXISTS idx_idempotency_keys_expiresAt
+       ON idempotency_keys (expiresAt)`
+    );
+  }
+
+  /**
    * Get statistics about idempotency usage
    * @returns {Promise<Object>} Statistics
    */
