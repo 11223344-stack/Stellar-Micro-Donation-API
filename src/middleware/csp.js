@@ -53,7 +53,7 @@ function buildCspValue(nonce, reportUri) {
 function buildSwaggerCspValue(reportUri) {
   return [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+    "script-src 'self' 'unsafe-inline'",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data:",
     "font-src 'self'",
@@ -132,7 +132,7 @@ function createPathBasedCspMiddleware(options = {}) {
   const swaggerCsp = createSwaggerCspMiddleware(options);
 
   return function pathBasedCspMiddleware(req, res, next) {
-    if (req.path.startsWith('/docs') || req.path.startsWith('/api/docs')) {
+    if (/^\/(?:api\/)?docs(?:\/|$)/i.test(req.path)) {
       return swaggerCsp(req, res, next);
     }
     return strictCsp(req, res, next);

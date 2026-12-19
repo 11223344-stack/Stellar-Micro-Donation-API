@@ -29,6 +29,7 @@
 
 const crypto = require('crypto');
 const log = require('../utils/log');
+const Cache = require('../utils/cache');
 const { readEnv } = require('../config/env');
 const { getSharedStateStore } = require('../utils/sharedStateStore');
 
@@ -36,7 +37,7 @@ const { getSharedStateStore } = require('../utils/sharedStateStore');
 const SHARED_KEY_PREFIX = 'dedup:';
 
 /** @type {Map<string, {status: number, body: *, expiresAt: number}>} */
-const _cache = new Map();
+const _cache = Cache.createBounded({ maxSize: 10000, metric: 'body_deduplication' });
 
 /** HTTP methods eligible for deduplication. */
 const MUTABLE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
@@ -81,14 +82,6 @@ function computeHash(apiKey, method, path, body) {
   return crypto.createHash('sha256').update(payload).digest('hex');
 }
 
-/** Evict all expired entries — called on every middleware invocation to keep the Map lean. */
-function evictExpired() {
-  const now = Date.now();
-  for (const [key, entry] of _cache.entries()) {
-    if (entry.expiresAt <= now) _cache.delete(key);
-  }
-}
-
 /**
  * Clear the entire deduplication cache.
  * Called by tests/setup.js between test files for isolation.
@@ -125,9 +118,6 @@ function createDeduplicationMiddleware(options = {}) {
       req.headers['idempotency-key'] || req.headers['x-idempotency-key'];
     if (idempotencyKey) return next();
 
-    // Opportunistic eviction.
-    evictExpired();
-
     // Resolve the caller's API key identifier.
     const apiKey =
       (req.apiKey && (req.apiKey.id || req.apiKey.key)) ||
@@ -141,10 +131,9 @@ function createDeduplicationMiddleware(options = {}) {
       return handleShared(sharedStore, hash, ttlMs, req, res, next);
     }
 
-    const now = Date.now();
     const cached = _cache.get(hash);
 
-    if (cached && cached.expiresAt > now) {
+    if (cached) {
       // Cache hit — replay the original response.
       res.setHeader('X-Deduplication-Source', 'body-hash');
       res.setHeader('X-Deduplicated', 'true');
@@ -160,8 +149,7 @@ function createDeduplicationMiddleware(options = {}) {
         _cache.set(hash, {
           status: statusCode,
           body: data,
-          expiresAt: Date.now() + ttlMs,
-        });
+        }, ttlMs);
       }
       res.json = originalJson; // restore
       return originalJson(data);

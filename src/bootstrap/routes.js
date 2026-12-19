@@ -37,7 +37,7 @@ const exportsRoutes = require('../routes/exports');
 const v2Routes = require('../routes/v2');
 const { router: federationProtocolRoutes } = require('../routes/federation');
 const { createGraphQLRouter } = require('../graphql/index');
-const { spec, swaggerUiMiddleware, swaggerUiSetup } = require('../config/openapi');
+const { mountOpenApiDocs } = require('./openapiDocs');
 const serviceContainer = require('../config/serviceContainer');
 const { createFeeBumpRouter } = require('../routes/admin/feeBump');
 const totpRoutes = require('../routes/admin/totp');
@@ -403,31 +403,14 @@ function mountRoutes(app, services = {}) {
     app.use('/graphql', createGraphQLRouter());
   });
 
+  // ── OpenAPI / Swagger UI (Issue #634, #740, #2117) ───────────────────────
+  mountOptional('OpenAPI / Swagger UI', () => mountOpenApiDocs(app, requireApiKey));
+
   // ── Deprecation redirects for unversioned paths (Issues #738, #1802, #1803) ──
   app.use((req, res, next) => {
     const matchesLegacy = UNVERSIONED_PATHS.some(p => req.path === p || req.path.startsWith(p + '/'));
     if (!matchesLegacy) return next();
     return legacyRedirect(req, res);
-  });
-
-  // ── OpenAPI / Swagger UI (Issue #634, #740, #2117) ───────────────────────
-  // Outside production the docs are always served. In production they are off
-  // unless API_DOCS_PUBLIC=true, and then every docs route requires an API key:
-  // the spec describes the /admin surface and must not be readable anonymously.
-  mountOptional('OpenAPI / Swagger UI', () => {
-    const isProduction = process.env.NODE_ENV === 'production';
-    if (isProduction && env.readEnv('API_DOCS_PUBLIC') !== true) {
-      log.info('ROUTES', 'OpenAPI / Swagger UI disabled in production (set API_DOCS_PUBLIC=true to serve it behind an API key)');
-      return;
-    }
-    const docsAuth = isProduction ? [requireApiKey] : [];
-    const serveSpec = (req, res) => res.json(spec);
-    app.use('/api/docs', ...docsAuth, swaggerUiMiddleware, swaggerUiSetup);
-    app.get('/api/openapi.json', ...docsAuth, serveSpec);
-    if (!isProduction) {
-      app.use('/docs', swaggerUiMiddleware, swaggerUiSetup);
-      app.get('/openapi.json', serveSpec);
-    }
   });
 
   // ── Health, probe and observability endpoints ─────────────────────────────

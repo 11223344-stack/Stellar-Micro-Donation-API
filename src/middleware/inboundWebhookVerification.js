@@ -30,6 +30,7 @@ const { safeEqual } = require('../utils/safeEqual');
 const log = require('./../utils/log');
 
 /** name -> { secret, headerName, signaturePrefix } */
+// cache-bound: source names loaded from deployment configuration.
 const sources = new Map();
 
 /**

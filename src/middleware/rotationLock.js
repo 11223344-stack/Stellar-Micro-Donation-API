@@ -25,17 +25,19 @@
 
 const Database = require('../utils/database');
 const log = require('../utils/log');
+const Cache = require('../utils/cache');
 
 const RETRY_AFTER_SECONDS = 5;
 const DEFAULT_CACHE_TTL_MS = 5000;
 const DEFAULT_WARN_INTERVAL_MS = 60000;
 
 /** @type {Map<string, {inProgress: boolean, startedAt: string|null, fetchedAt: number}>} */
-const _cache = new Map();
+const _cache = Cache.createBounded({ maxSize: 64, metric: 'rotation_lock' });
 /** @type {Map<string, Promise<object>>} in-flight lookups, so concurrent requests share one query */
+// cache-bound: at most 64 in-flight lookups, removed on completion or invalidation.
 const _pending = new Map();
 /** @type {Map<string, {lastWarnAt: number, suppressed: number}>} */
-const _warnState = new Map();
+const _warnState = Cache.createBounded({ maxSize: 64, metric: 'rotation_lock_warnings' });
 
 function parseNonNegativeInt(raw, fallback) {
   const value = parseInt(raw, 10);
@@ -57,7 +59,7 @@ function warnLockUnreadable(keyName, err) {
 
   if (now - state.lastWarnAt < interval) {
     state.suppressed++;
-    _warnState.set(keyName, state);
+    _warnState.set(keyName, state, interval);
     return;
   }
 
@@ -66,7 +68,7 @@ function warnLockUnreadable(keyName, err) {
     keyName,
     suppressedSinceLastWarning: state.suppressed,
   });
-  _warnState.set(keyName, { lastWarnAt: now, suppressed: 0 });
+  _warnState.set(keyName, { lastWarnAt: now, suppressed: 0 }, interval);
 }
 
 async function fetchLockState(keyName) {
@@ -94,11 +96,12 @@ async function getLockState(keyName) {
   }
 
   if (!_pending.has(keyName)) {
+    if (_pending.size >= 64) return fetchLockState(keyName);
     const lookup = fetchLockState(keyName).then((state) => {
       const entry = { ...state, fetchedAt: Date.now() };
       // Only cache if the lookup was not invalidated while it was in flight
       if (_pending.get(keyName) === lookup) {
-        _cache.set(keyName, entry);
+        _cache.set(keyName, entry, getCacheTtlMs());
         _pending.delete(keyName);
       }
       return entry;

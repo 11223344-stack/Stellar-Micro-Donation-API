@@ -69,7 +69,7 @@ class SequenceManager {
   constructor(config = {}) {
     this.cfg = { ...DEFAULT_CONFIG, ...config };
     this.instanceId = process.env.INSTANCE_ID || crypto.randomUUID();
-    this.cache = new Map(); // Local cache of highest committed sequence per account
+    this.cache = require('../utils/cache').createBounded({ maxSize: 1000, ttlMs: 60000 });
     this.metrics = { reserved: 0, committed: 0, released: 0, gaps_detected: 0 };
   }
 

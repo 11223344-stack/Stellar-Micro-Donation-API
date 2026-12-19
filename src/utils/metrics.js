@@ -684,7 +684,31 @@ const recordDatabaseError = ({ sqliteCode = 'UNKNOWN', category = 'unknown', ope
   dbErrorsTotal.inc({ sqlite_code: sqliteCode, category, operation });
 };
 
+const rateLimitStoreFallbackTotal = new client.Counter({
+  name: 'rate_limit_store_fallback_total',
+  help: 'Transitions to per-process rate-limit counters',
+  labelNames: ['reason'],
+  registers: [registry],
+});
+
+const boundedCacheSize = new client.Gauge({
+  name: 'bounded_cache_entries',
+  help: 'Resident entries in bounded process-local caches',
+  labelNames: ['cache'],
+  registers: [registry],
+});
+
+const apiKeyCacheLookups = new client.Counter({
+  name: 'api_key_cache_lookups_total',
+  help: 'API-key cache lookup outcomes',
+  labelNames: ['result'],
+  registers: [registry],
+});
+
 module.exports = {
+  boundedCacheSize,
+  apiKeyCacheLookups,
+  rateLimitStoreFallbackTotal,
   sqliteWriterQueueDepth,
   sqliteWriterWaitSeconds,
   registry,

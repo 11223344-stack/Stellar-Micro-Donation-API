@@ -20,6 +20,7 @@ const { readEnv } = require('../../config/env');
 const systemInfoRateLimiter = process.env.NODE_ENV === 'test'
   ? (req, res, next) => next()
   : createRateLimiter({
+      storePrefix: 'adminSystemInfo',
       windowMs: 60 * 1000,
       max: 10,
       keyGenerator: (req) => req.apiKey?.id || req.ip,

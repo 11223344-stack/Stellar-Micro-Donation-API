@@ -57,10 +57,12 @@ const MAX_PAYLOAD_BYTES = env.WS_MAX_PAYLOAD_BYTES;
 const MAX_CONNECTIONS = env.WS_MAX_CONNECTIONS;
 const MAX_MESSAGES_PER_SECOND = env.WS_MAX_MESSAGES_PER_SECOND;
 const CAPACITY_RETRY_AFTER_SECONDS = 30;
+// cache-bound: active subscription streams, removed on disconnect.
 const STREAMS = new Map();
 
 // Map<walletAddress, Set<WebSocket>> — local subscriber routing for this instance
 const activeServers = new Set();
+// cache-bound: live socket subscriptions, removed on unsubscribe or disconnect.
 const subscriptions = new Map();
 
 // ── Pub/sub channel abstraction ───────────────────────────────────────────────

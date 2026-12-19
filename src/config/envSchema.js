@@ -75,7 +75,8 @@ const ENV_VARS = [
   { group: G0, name: 'HSTS_INCLUDE_SUBDOMAINS', type: 'boolean', default: true, description: 'Add `includeSubDomains` to Strict-Transport-Security. Sent only when `NODE_ENV=production`' },
   { group: G0, name: 'HSTS_PRELOAD', type: 'boolean', default: false, description: 'Add `preload` to Strict-Transport-Security. Only enable after the domain is submitted to the browser preload list; this applies to all subdomains. Sent only when `NODE_ENV=production`' },
   // #2117: the spec documents the /admin surface, so production only serves it when opted in, and then behind an API key.
-  { group: G0, name: 'API_DOCS_PUBLIC', type: 'boolean', default: false, description: 'Serve Swagger UI and the OpenAPI spec (`/api/docs`, `/api/openapi.json`) when `NODE_ENV=production`. Off by default in production; when enabled there, both routes require a valid API key. Outside production they are always served' },
+  { group: G0, name: 'API_DOCS_MODE', type: 'enum', default: 'public', enum: ['public', 'authenticated', 'disabled'], description: 'OpenAPI exposure: public (admin paths omitted), authenticated, or disabled' },
+  { group: G0, name: 'API_DOCS_PUBLIC', type: 'boolean', default: false, description: 'Legacy production docs setting when API_DOCS_MODE is unset: true maps to authenticated and false maps to disabled' },
 
   // ── Authentication & API Keys ───────────────────────────────────
   { group: G1, name: 'API_KEY_EXPIRED_WINDOW_DAYS', type: 'integer', default: 1, min: 0, description: 'Notify owners of keys that expired within this many days' },
@@ -225,7 +226,7 @@ const ENV_VARS = [
   { group: G7, name: 'RATE_LIMIT_CLEANUP_INTERVAL_MS', type: 'integer', default: 60000, description: 'Interval (ms) between in-memory store cleanup passes that evict expired windows' },
   { group: G7, name: 'RATE_LIMIT_FAIL_OPEN', type: 'boolean', default: true, description: 'When `RATE_LIMIT_STORE=redis`, controls behaviour on Redis unavailability. `true` = allow requests; `false` = deny requests' },
   { group: G7, name: 'RATE_LIMIT_MAX_REQUESTS', type: 'integer', default: 100, description: 'Alias for `RATE_LIMIT` used in some middleware' },
-  { group: G7, name: 'RATE_LIMIT_STORE', type: 'enum', default: 'memory', enum: ['memory', 'redis'], description: 'Backing store for rate-limit counters: `memory` or `redis`. Use `redis` in multi-instance deployments' },
+  { group: G7, name: 'RATE_LIMIT_STORE', type: 'enum', default: 'memory', enum: ['memory', 'redis'], description: 'Backing store for local rate-limit counters: `memory` or `redis`. Production uses Redis when available' },
   { group: G7, name: 'RATE_LIMIT_WINDOW_MS', type: 'integer', default: 60000, description: 'Rolling window duration (ms) for the global rate limiter' },
   { group: G7, name: 'REDIS_URL', type: 'url', secret: true, description: 'Redis connection URL (e.g. `redis://localhost:6379`). Required when `RATE_LIMIT_STORE=redis`' },
 
@@ -259,9 +260,9 @@ const ENV_VARS = [
   { group: G8, name: 'VELOCITY_WINDOW_SECONDS', type: 'integer', default: 3600, min: 1, description: 'Window (seconds) for donation velocity limits' },
 
   // ── Caching ─────────────────────────────────────────────────────
-  { group: G9, name: 'API_KEY_CACHE_TTL_MS', type: 'integer', default: 30000, min: 0, description: 'TTL (ms) for the API-key validation cache in the apiKey middleware. `0` disables the cache' },
+  { group: G9, name: 'API_KEY_CACHE_TTL_MS', type: 'integer', default: 5000, min: 0, description: 'API-key validation cache TTL in milliseconds, capped at 5000. `0` disables caching' },
   { group: G9, name: 'API_KEY_CACHE_MAX_ENTRIES', type: 'integer', default: 5000, min: 1, description: 'Maximum entries held in the API-key validation cache' },
-  { group: G9, name: 'API_KEY_CACHE_TTL_SECONDS', type: 'integer', default: 60, description: 'TTL (seconds) for the in-memory API key lookup cache' },
+  { group: G9, name: 'API_KEY_CACHE_TTL_SECONDS', type: 'integer', min: 0, description: 'Legacy TTL override in seconds for API-key validation, capped at 5' },
   { group: G9, name: 'CACHE_CLEANUP_INTERVAL_MS', type: 'integer', default: 60000, description: 'Interval (ms) between cache eviction passes' },
   { group: G9, name: 'CACHE_MAX_SIZE', type: 'integer', default: 10000, example: '1000', description: 'Maximum number of entries in the shared in-memory LRU cache' },
   { group: G9, name: 'FEDERATION_CACHE_CLEANUP_INTERVAL_MS', type: 'integer', default: 300000, description: 'Interval (ms) between federation cache cleanup passes' },

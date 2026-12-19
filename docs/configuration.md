@@ -51,7 +51,7 @@ npm run config:check      # what CI runs: schema covers src/, generated files ar
 22. [Shared State (Multi-Instance)](#22-shared-state-multi-instance)
 23. [GraphQL](#23-graphql)
 
-292 variables are declared. Further topics follow the reference below.
+293 variables are declared. Further topics follow the reference below.
 
 ---
 
@@ -71,7 +71,8 @@ npm run config:check      # what CI runs: schema covers src/, generated files ar
 | `HSTS_MAX_AGE` | integer | `31536000` | no | Strict-Transport-Security `max-age` in seconds. Sent only when `NODE_ENV=production` Minimum: 0. |
 | `HSTS_INCLUDE_SUBDOMAINS` | boolean | `true` | no | Add `includeSubDomains` to Strict-Transport-Security. Sent only when `NODE_ENV=production` |
 | `HSTS_PRELOAD` | boolean | `false` | no | Add `preload` to Strict-Transport-Security. Only enable after the domain is submitted to the browser preload list; this applies to all subdomains. Sent only when `NODE_ENV=production` |
-| `API_DOCS_PUBLIC` | boolean | `false` | no | Serve Swagger UI and the OpenAPI spec (`/api/docs`, `/api/openapi.json`) when `NODE_ENV=production`. Off by default in production; when enabled there, both routes require a valid API key. Outside production they are always served |
+| `API_DOCS_MODE` | enum (public \| authenticated \| disabled) | `public` | no | OpenAPI exposure: public (admin paths omitted), authenticated, or disabled |
+| `API_DOCS_PUBLIC` | boolean | `false` | no | Legacy production docs setting when API_DOCS_MODE is unset: true maps to authenticated and false maps to disabled |
 
 ---
 
@@ -257,7 +258,7 @@ npm run config:check      # what CI runs: schema covers src/, generated files ar
 | `RATE_LIMIT_CLEANUP_INTERVAL_MS` | integer | `60000` | no | Interval (ms) between in-memory store cleanup passes that evict expired windows |
 | `RATE_LIMIT_FAIL_OPEN` | boolean | `true` | no | When `RATE_LIMIT_STORE=redis`, controls behaviour on Redis unavailability. `true` = allow requests; `false` = deny requests |
 | `RATE_LIMIT_MAX_REQUESTS` | integer | `100` | no | Alias for `RATE_LIMIT` used in some middleware |
-| `RATE_LIMIT_STORE` | enum (memory \| redis) | `memory` | no | Backing store for rate-limit counters: `memory` or `redis`. Use `redis` in multi-instance deployments |
+| `RATE_LIMIT_STORE` | enum (memory \| redis) | `memory` | no | Backing store for local rate-limit counters: `memory` or `redis`. Production uses Redis when available |
 | `RATE_LIMIT_WINDOW_MS` | integer | `60000` | no | Rolling window duration (ms) for the global rate limiter |
 | `REDIS_URL` | url | — | no | Redis connection URL (e.g. `redis://localhost:6379`). Required when `RATE_LIMIT_STORE=redis` Secret. |
 
@@ -301,9 +302,9 @@ npm run config:check      # what CI runs: schema covers src/, generated files ar
 
 | Variable | Type | Default | Required? | Effect |
 |---|---|---|---|---|
-| `API_KEY_CACHE_TTL_MS` | integer | `30000` | no | TTL (ms) for the API-key validation cache in the apiKey middleware. `0` disables the cache Minimum: 0. |
+| `API_KEY_CACHE_TTL_MS` | integer | `5000` | no | API-key validation cache TTL in milliseconds, capped at 5000. `0` disables caching Minimum: 0. |
 | `API_KEY_CACHE_MAX_ENTRIES` | integer | `5000` | no | Maximum entries held in the API-key validation cache Minimum: 1. |
-| `API_KEY_CACHE_TTL_SECONDS` | integer | `60` | no | TTL (seconds) for the in-memory API key lookup cache |
+| `API_KEY_CACHE_TTL_SECONDS` | integer | — | no | Legacy TTL override in seconds for API-key validation, capped at 5 Minimum: 0. |
 | `CACHE_CLEANUP_INTERVAL_MS` | integer | `60000` | no | Interval (ms) between cache eviction passes |
 | `CACHE_MAX_SIZE` | integer | `10000` | no | Maximum number of entries in the shared in-memory LRU cache |
 | `FEDERATION_CACHE_CLEANUP_INTERVAL_MS` | integer | `300000` | no | Interval (ms) between federation cache cleanup passes |
@@ -510,6 +511,19 @@ npm run config:check      # what CI runs: schema covers src/, generated files ar
 ---
 
 <!-- END GENERATED: env reference -->
+
+### API documentation exposure
+
+`API_DOCS_MODE=public` serves Swagger UI at `/api/docs` and a spec without admin paths
+at `/api/openapi.json`. Use `authenticated` to require a valid API key for the full
+spec and Swagger assets, or `disabled` to turn off those endpoints. The Swagger page
+and assets receive their own CSP. The JSON spec and other API routes keep the
+strict API policy. To export the public spec to a file, run
+`npm run openapi:generate -- --public /tmp/openapi-public.json`.
+
+Explicit legacy `API_DOCS_PUBLIC` settings still apply in production when the new
+setting is absent. See the [cache inventory](request-cache-inventory.md) for API-key
+revocation settings and propagation limits.
 
 ---
 

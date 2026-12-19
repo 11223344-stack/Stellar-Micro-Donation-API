@@ -53,7 +53,9 @@ class RedisPubSubAdapter extends PubSubAdapter {
   subscribe(channel, handler) {
     if (!this._handlers.has(channel)) {
       this._handlers.set(channel, new Set());
-      this._sub.subscribe(channel);
+      Promise.resolve(this._sub.subscribe(channel)).catch((error) => {
+        log.warn('PUBSUB', 'Subscribe failed', { channel, error: error.message });
+      });
       this._sub.on('message', (ch, msg) => {
         if (ch !== channel) return;
         let parsed;
@@ -82,7 +84,12 @@ function getPubSubAdapter() {
       const Redis = require('ioredis');
       const url = process.env.REDIS_URL;
       if (url) {
-        _instance = new RedisPubSubAdapter(new Redis(url), new Redis(url));
+        const publisher = new Redis(url, { enableOfflineQueue: false, maxRetriesPerRequest: 1 });
+        const subscriber = new Redis(url);
+        for (const client of [publisher, subscriber]) {
+          client.on('error', (error) => log.warn('PUBSUB', 'Redis connection error', { error: error.message }));
+        }
+        _instance = new RedisPubSubAdapter(publisher, subscriber);
         return _instance;
       }
     } catch (_) { /* best-effort */ }
