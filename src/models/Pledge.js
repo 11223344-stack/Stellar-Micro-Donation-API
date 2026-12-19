@@ -10,6 +10,24 @@ const { toStroops } = require('../utils/money');
 
 const VALID_CONDITION_TYPES = ['campaign_goal_percent', 'date', 'manual'];
 
+const PLEDGE_COLUMNS = [
+  'id',
+  'campaign_id',
+  'donor_wallet_id',
+  'recipient_public_key',
+  'amount',
+  'status',
+  'condition_type',
+  'condition_value',
+  'condition_status',
+  'expires_at',
+  'fulfilled_at',
+  'cancel_reason',
+  'cancelled_at',
+  'webhook_sent_at',
+  'created_at',
+].join(', ');
+
 const TABLE = `
   CREATE TABLE IF NOT EXISTS pledges (
     id                 TEXT PRIMARY KEY,
@@ -120,16 +138,19 @@ async function create({
       resolvedExpiresAt,
     ]
   );
-  return Database.get(`SELECT * FROM pledges WHERE id = ?`, [id]);
+  return Database.get(`SELECT ${PLEDGE_COLUMNS} FROM pledges WHERE id = ?`, [id]);
 }
 
 async function listByCampaign(campaign_id) {
-  return Database.query(`SELECT * FROM pledges WHERE campaign_id = ? ORDER BY created_at DESC`, [campaign_id]);
+  return Database.query(
+    `SELECT ${PLEDGE_COLUMNS} FROM pledges WHERE campaign_id = ? ORDER BY created_at DESC`,
+    [campaign_id]
+  );
 }
 
 async function getPendingByCampaign(campaign_id) {
   return Database.query(
-    `SELECT * FROM pledges WHERE campaign_id = ? AND status = 'pending'`,
+    `SELECT ${PLEDGE_COLUMNS} FROM pledges WHERE campaign_id = ? AND status = 'pending'`,
     [campaign_id]
   );
 }
@@ -152,7 +173,7 @@ async function expireOverdue(now = new Date().toISOString()) {
 
 async function getExpiredPledges(now = new Date().toISOString()) {
   return Database.query(
-    `SELECT * FROM pledges WHERE status = 'expired' AND expires_at < ?`,
+    `SELECT ${PLEDGE_COLUMNS} FROM pledges WHERE status = 'expired' AND expires_at < ?`,
     [now]
   );
 }
@@ -164,8 +185,8 @@ async function getExpiredPledges(now = new Date().toISOString()) {
  */
 async function getNewlyExpiredPledges(now = new Date().toISOString()) {
   return Database.query(
-    `SELECT * FROM pledges 
-     WHERE status = 'expired' 
+    `SELECT ${PLEDGE_COLUMNS} FROM pledges
+     WHERE status = 'expired'
        AND expires_at < ?
        AND webhook_sent_at IS NULL`,
     [now]
@@ -179,8 +200,8 @@ async function getNewlyExpiredPledges(now = new Date().toISOString()) {
  */
 async function getNewlyFulfilledPledges(campaignId) {
   return Database.query(
-    `SELECT * FROM pledges 
-     WHERE campaign_id = ? 
+    `SELECT ${PLEDGE_COLUMNS} FROM pledges
+     WHERE campaign_id = ?
        AND status = 'fulfilled'
        AND webhook_sent_at IS NULL`,
     [campaignId]
@@ -205,7 +226,7 @@ async function markWebhookSent(pledgeId) {
  * @returns {Promise<Object|null>}
  */
 async function findById(id) {
-  return Database.get(`SELECT * FROM pledges WHERE id = ?`, [id]);
+  return Database.get(`SELECT ${PLEDGE_COLUMNS} FROM pledges WHERE id = ?`, [id]);
 }
 
 /**
@@ -216,11 +237,11 @@ async function findById(id) {
 async function listAll({ status } = {}) {
   if (status) {
     return Database.query(
-      `SELECT * FROM pledges WHERE status = ? ORDER BY created_at DESC`,
+      `SELECT ${PLEDGE_COLUMNS} FROM pledges WHERE status = ? ORDER BY created_at DESC`,
       [status]
     );
   }
-  return Database.query(`SELECT * FROM pledges ORDER BY created_at DESC`);
+  return Database.query(`SELECT ${PLEDGE_COLUMNS} FROM pledges ORDER BY created_at DESC`);
 }
 
 /**

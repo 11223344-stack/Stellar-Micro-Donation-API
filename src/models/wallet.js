@@ -8,6 +8,26 @@ const Database = require('../utils/database');
 
 /** Encrypted field names on wallet records */
 const ENCRYPTED_FIELDS = ['label', 'notes'];
+
+/** Explicit column list for wallet queries (avoids SELECT *) */
+const WALLET_COLUMNS = [
+  'id',
+  'address',
+  'label',
+  'ownerName',
+  'notes',
+  'leaderboard_visibility',
+  'last_synced_at',
+  'last_cursor',
+  'createdAt',
+  'updatedAt',
+  'deletedAt',
+  'label_encrypted',
+  'notes_encrypted',
+  'donation_limit_min',
+  'donation_limit_max',
+  'sdg_tags',
+].join(', ');
 let _schemaReady = false;
 let _schemaPromise = null;
 
@@ -200,7 +220,7 @@ class Wallet {
 
   static async getAll() {
     await ensureWalletSchema();
-    const rows = await Database.all('SELECT * FROM wallets WHERE deletedAt IS NULL');
+    const rows = await Database.all(`SELECT ${WALLET_COLUMNS} FROM wallets WHERE deletedAt IS NULL`);
     return rows.map(rowToWallet);
   }
 
@@ -212,7 +232,7 @@ class Wallet {
   static async getPage({ limit, offset }) {
     await ensureWalletSchema();
     const rows = await Database.all(
-      'SELECT * FROM wallets WHERE deletedAt IS NULL ORDER BY id ASC LIMIT ? OFFSET ?',
+      `SELECT ${WALLET_COLUMNS} FROM wallets WHERE deletedAt IS NULL ORDER BY id ASC LIMIT ? OFFSET ?`,
       [limit, offset]
     );
     return rows.map(rowToWallet);
@@ -221,7 +241,7 @@ class Wallet {
   static async getById(id) {
     await ensureWalletSchema();
     const row = await Database.get(
-      'SELECT * FROM wallets WHERE id = ? AND deletedAt IS NULL',
+      `SELECT ${WALLET_COLUMNS} FROM wallets WHERE id = ? AND deletedAt IS NULL`,
       [String(id)]
     );
     return rowToWallet(row);
@@ -230,7 +250,7 @@ class Wallet {
   static async getByAddress(address) {
     await ensureWalletSchema();
     const row = await Database.get(
-      'SELECT * FROM wallets WHERE address = ? AND deletedAt IS NULL',
+      `SELECT ${WALLET_COLUMNS} FROM wallets WHERE address = ? AND deletedAt IS NULL`,
       [address]
     );
     return rowToWallet(row);
@@ -238,7 +258,7 @@ class Wallet {
 
   static async getAllDeleted() {
     await ensureWalletSchema();
-    const rows = await Database.all('SELECT * FROM wallets WHERE deletedAt IS NOT NULL');
+    const rows = await Database.all(`SELECT ${WALLET_COLUMNS} FROM wallets WHERE deletedAt IS NOT NULL`);
     return rows.map(rowToWallet);
   }
 
@@ -302,5 +322,6 @@ class Wallet {
 
 module.exports = Wallet;
 module.exports.ENCRYPTED_FIELDS = ENCRYPTED_FIELDS;
+module.exports.WALLET_COLUMNS = WALLET_COLUMNS;
 module.exports.encryptWalletFields = encryptWalletFields;
 module.exports.decryptWalletFields = decryptWalletFields;

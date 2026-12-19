@@ -172,7 +172,7 @@ const ENV_VARS = [
   // ── Database ────────────────────────────────────────────────────
   { group: G4, name: 'AUDIT_LOG_RETENTION_DAYS', type: 'integer', default: 90, description: 'Number of days to retain audit log entries before they are purged' },
   { group: G4, name: 'DB_ACQUIRE_TIMEOUT', type: 'integer', default: 10000, description: 'Milliseconds to wait for an available pool connection before failing' },
-  { group: G4, name: 'DB_PATH', type: 'string', default: './donations.db', example: './data/stellar_donations.db', description: 'File path to the SQLite database (relative to project root)' },
+  { group: G4, name: 'DB_PATH', type: 'string', default: './donations.db', example: './data/stellar_donations.db', description: 'File path to the SQLite database (relative to project root). Used by the database connection layer and by `BackupService` so backups always target the live database file' },
   { group: G4, name: 'DB_POOL_MAX', type: 'integer', default: 10, description: 'Maximum number of concurrent SQLite connections' },
   { group: G4, name: 'DB_POOL_MIN', type: 'integer', default: 1, description: 'Minimum number of idle connections kept in the SQLite pool' },
   { group: G4, name: 'DB_POOL_SIZE', type: 'integer', default: 5, description: 'Alias for `DB_POOL_MAX`. Maximum number of concurrent SQLite connections' },
