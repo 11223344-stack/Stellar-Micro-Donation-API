@@ -17,19 +17,14 @@ const os = require('os');
 const { pipeline } = require('stream/promises');
 const sqlite3 = require('sqlite3').verbose();
 const log = require('../utils/log');
-const { env } = require('../config/env');
 const cryptoCore = require('../utils/crypto');
 const sqliteWriter = require('../utils/sqliteWriter');
 
-// Resolve the database path from the same configuration the database layer uses
-// (DB_PATH env var), falling back to the repo-relative default.
-const DB_PATH = process.env.DB_PATH
-  ? path.resolve(process.env.DB_PATH)
-  : path.join(__dirname, '../../data/stellar_donations.db');
-// Relative paths resolve against the project root; absolute paths are kept as-is.
-const BACKUP_DIR = env.BACKUP_DIR
-  ? path.resolve(__dirname, '../..', env.BACKUP_DIR)
-  : (process.env.BACKUP_DIR || path.join(__dirname, '../../data/backups'));
+const { getDbPath, getBackupDir } = require('../config/paths');
+
+// Locations come from src/config/paths.js (DATA_DIR, DB_PATH, BACKUP_DIR) (#2209).
+const DB_PATH = getDbPath();
+const BACKUP_DIR = getBackupDir();
 
 // Streaming format constants (v3): the ciphertext is written in fixed-size chunks,
 // each authenticated independently with AES-256-GCM, so backups can be produced
@@ -38,7 +33,6 @@ const STREAM_CHUNK_SIZE = 1024 * 1024; // 1 MiB plaintext per chunk
 const STREAM_MAGIC = Buffer.from('SBK3', 'ascii');
 const STREAM_HEADER_LEN = STREAM_MAGIC.length + 1; // magic + keyIdLength
 const STREAM_CHUNK_HEADER_LEN = 4 + cryptoCore.IV_BYTES + cryptoCore.TAG_BYTES; // length + iv + tag
-=======
 
 // ─── Backup file format and key management (#1951) ───────────────────────────
 //

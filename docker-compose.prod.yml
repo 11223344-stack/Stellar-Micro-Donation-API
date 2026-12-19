@@ -6,7 +6,9 @@ services:
       dockerfile: Dockerfile
     ports:
       - '3000:3000'
-    # Use secrets from files instead of environment variables
+    # Use secrets from files instead of environment variables. Before
+    # LEGACY_API_KEYS_DISABLED_AFTER, provision equivalent database-backed
+    # keys and remove api_keys from this service's secret list below.
     # Secrets are mounted as read-only files in /run/secrets/
     secrets:
       - encryption_key
@@ -26,6 +28,7 @@ services:
       - NODE_ENV=production
       # #1954: set to the address/CIDR of the reverse proxy in front of this service.
       - TRUSTED_PROXIES=${TRUSTED_PROXIES:-loopback}
+      - DATA_DIR=/data
       - DB_PATH=/data/stellar_donations.db
       - LOG_LEVEL=info
       - SECURE_SECRETS=true

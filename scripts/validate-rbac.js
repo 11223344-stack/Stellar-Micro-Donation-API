@@ -20,10 +20,35 @@ try {
 }
 
 const ROLES_PATH = path.join(__dirname, '..', 'src', 'config', 'roles.json');
+const ROUTE_AUTH_POLICY_PATH = path.join(__dirname, '..', 'tests', 'routeAuthPolicy.json');
 
 function loadRoles() {
   const raw = fs.readFileSync(ROLES_PATH, 'utf8');
   return JSON.parse(raw);
+}
+
+function loadRouteAuthPolicy() {
+  if (!fs.existsSync(ROUTE_AUTH_POLICY_PATH)) {
+    return null;
+  }
+  const raw = fs.readFileSync(ROUTE_AUTH_POLICY_PATH, 'utf8');
+  return JSON.parse(raw);
+}
+
+function collectPolicyPermissions(policy) {
+  const perms = new Set();
+  if (!policy || typeof policy !== 'object') {
+    return perms;
+  }
+  const entries = Array.isArray(policy.routes)
+    ? policy.routes
+    : Object.values(policy).filter(entry => entry && typeof entry === 'object');
+  entries.forEach(entry => {
+    if (entry && typeof entry.permission === 'string' && entry.permission.length > 0) {
+      perms.add(entry.permission);
+    }
+  });
+  return perms;
 }
 
 function getRolePermissions(roleConfig) {

@@ -21,6 +21,7 @@ const fs = require('fs');
 const path = require('path');
 const config = require('../config');
 const { readEnv } = require('../config/env');
+const { getDbPath } = require('../config/paths');
 const log = require('./log');
 const Database = require('./database');
 const { maskSensitiveData } = require('./dataMasker');
@@ -227,7 +228,7 @@ async function buildStartupReport() {
   const uptimeSeconds = process.uptime();
   const dbPath = config.database && config.database.path
     ? config.database.path
-    : (process.env.DB_PATH || './donations.db');
+    : getDbPath();
   const dbSize = getDbFileSize(dbPath);
   const activeFlags = await getActiveFeatureFlags();
   const geoBlocking = await getGeoBlockingStatus();

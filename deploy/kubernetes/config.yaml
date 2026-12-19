@@ -20,6 +20,9 @@ metadata:
   labels:
     app.kubernetes.io/name: stellar-micro-donation-api
 type: Opaque
-# Populate this Secret before starting the StatefulSet. Required production
-# values include ENCRYPTION_KEY and API_KEYS; do not commit credentials here.
+# Populate this Secret before starting the StatefulSet. ENCRYPTION_KEY is
+# required. API_KEYS is a temporary legacy bootstrap secret: create equivalent
+# database-backed keys and remove API_KEYS from the workload before the sunset
+# configured by LEGACY_API_KEYS_DISABLED_AFTER (default 2026-12-31).
+# Never commit credential values here.
 stringData: {}

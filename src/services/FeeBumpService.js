@@ -15,6 +15,7 @@ const Transaction = require('../models/transaction');
 const { TRANSACTION_STATES } = require('../utils/transactionStateMachine');
 const { NotFoundError, BusinessLogicError, ERROR_CODES } = require('../utils/errors');
 const log = require('../utils/log');
+const feeCalculator = require('../utils/feeCalculator');
 
 /** Maximum number of fee bump attempts per transaction */
 const MAX_FEE_BUMP_ATTEMPTS = 3;
@@ -94,12 +95,20 @@ class FeeBumpService {
 
     try {
       if (feeStroops === null || feeStroops === undefined) {
-        const feeEstimate = await this.stellarService.estimateFee(1);
-        feeStroops = feeEstimate.feeStroops;
+        // Use the shared capped fee strategy (integer stroops, configurable percentile, hard cap)
+        const selection = await feeCalculator.selectFee({
+          stellarService: this.stellarService,
+          operationCount: 1,
+          maxFeeStroops: this.maxFeeCapStroops,
+          minFeeStroops: (tx.currentFee || 0) + 1,
+          context: 'fee_bump',
+        });
+        feeStroops = selection.feeStroops;
         // Ensure bumped fee is higher than current
         if (feeStroops <= (tx.currentFee || 0)) {
           feeStroops = (tx.currentFee || 100) * 2;
         }
+        feeStroops = feeCalculator.applyFeeCap(feeStroops, this.maxFeeCapStroops);
       }
 
       // Enforce cap
@@ -147,6 +156,12 @@ class FeeBumpService {
         attempt: attemptCount,
       });
 
+      feeCalculator.recordFeeMetric({
+        context: 'fee_bump',
+        feeStroops,
+        maxFeeStroops: this.maxFeeCapStroops,
+      });
+
       return {
         success: true,
         transactionId,
@@ -187,6 +202,13 @@ class FeeBumpService {
         transactionId,
         attempt: attemptCount,
         error: error.message,
+      });
+
+      feeCalculator.recordFeeMetric({
+        context: 'fee_bump',
+        feeStroops,
+        maxFeeStroops: this.maxFeeCapStroops,
+        failed: true,
       });
 
       throw new BusinessLogicError(

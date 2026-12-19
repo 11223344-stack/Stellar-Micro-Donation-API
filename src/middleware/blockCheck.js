@@ -8,11 +8,6 @@ const abuseDetectionService = require('../services/AbuseDetectionService');
 const log = require('../utils/log');
 
 function blockCheck(req, res, next) {
-  // Skip IP blocking in test environment — tests generate expected 4xx responses
-  if (process.env.NODE_ENV === 'test' || process.env.NODE_ENV === 'testing') {
-    return next();
-  }
-
   // Use only req.ip (set by Express based on trust proxy) — never fall back to
   // the X-Forwarded-For header, which is client-controlled and can be spoofed.
   // If req.ip is not available, fall through to 'unknown' and allow the request

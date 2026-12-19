@@ -5,13 +5,14 @@ const log = require('../utils/log');
 const { ValidationError, NotFoundError, ERROR_CODES } = require('../utils/errors');
 const { escapeField: csvEscape } = require('../utils/csvSerializer');
 const SignedUrlService = require('./SignedUrlService');
+const { getExportDir } = require('../config/paths');
 
 const EXPORT_TYPES = ['donations', 'wallets', 'audit_logs'];
 const EXPORT_FORMATS = ['csv', 'json'];
 const EXPORT_RETENTION_MS = 24 * 60 * 60 * 1000;
 // Exports created without an authenticated requester; their links are bound to this label.
 const UNOWNED_PRINCIPAL = 'unowned';
-const EXPORT_DIR = path.join(__dirname, '../../data/exports');
+const EXPORT_DIR = getExportDir(); // DATA_DIR / EXPORT_DIR (#2209)
 
 /**
  * Convert records to CSV with a header row.
