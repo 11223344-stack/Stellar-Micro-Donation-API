@@ -20,6 +20,7 @@ const STEPS = [
   'check:test-naming',
   'check:isolation',
   'check:import-case',
+  'check:lint-warning-budget',
   'check:i18n-orphans',
   'check:no-silent-catch',
   'check:no-tracked-artifacts',

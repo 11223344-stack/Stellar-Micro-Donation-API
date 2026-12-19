@@ -16,13 +16,14 @@ const fs = require('fs').promises;
 const path = require('path');
 const Database = require('../utils/database');
 const SignedUrlService = require('./SignedUrlService');
+const { getExportDir } = require('../config/paths');
 const log = require('../utils/log');
 const timerRegistry = require('../utils/timerRegistry');
 const { ValidationError, NotFoundError, ForbiddenError } = require('../utils/errors');
 const { ERROR_CODES } = require('../utils/errors');
 const { serialize: csvSerialize } = require('../utils/csvSerializer');
 
-const EXPORT_DIR = path.join(__dirname, '../../data/exports');
+const EXPORT_DIR = getExportDir(); // DATA_DIR / EXPORT_DIR (#2209)
 const EXPORT_RETENTION_MS = 24 * 60 * 60 * 1000; // 24 hours
 const SIGNED_URL_EXPIRY_MS = 60 * 60 * 1000; // 1 hour
 

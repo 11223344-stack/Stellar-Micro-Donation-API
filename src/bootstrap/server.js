@@ -436,6 +436,10 @@ async function startServer(app, overrideServices = {}) {
 
         if (forcedExit) return;
 
+        // Release this process's scheduler leases before closing the database,
+        // allowing a healthy peer to take over immediately after shutdown.
+        await runStep('leader-leases', () => require('../utils/leaderElection').releaseAllLeases());
+
         // 5. Flush pending webhook deliveries
         try {
           if (typeof WebhookService.flushPending === 'function') {

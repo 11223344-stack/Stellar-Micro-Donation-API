@@ -20,9 +20,11 @@ require('../config/env'); // single .env loader (#1943, #2112)
 
 const { runMigrations } = require('../utils/migrationRunner');
 
-const DATA_DIR = path.resolve(process.env.DB_PATH
-  ? path.dirname(process.env.DB_PATH)
-  : path.join(__dirname, '../../data'));
+const { getDbPath } = require('../config/paths');
+
+// Directory that will hold the database file (DATA_DIR / DB_PATH, #2209).
+const DB_FILE = getDbPath();
+const DATA_DIR = DB_FILE === ':memory:' ? null : path.dirname(DB_FILE);
 
 /**
  * Ensure the data directory exists with restrictive permissions (owner only).
@@ -30,7 +32,7 @@ const DATA_DIR = path.resolve(process.env.DB_PATH
  * (Issue #890) and must happen before the database file is opened.
  */
 function ensureDataDir() {
-  if (!fs.existsSync(DATA_DIR)) {
+  if (DATA_DIR && !fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     console.log(`✓ Created data directory: ${DATA_DIR}`);
     // Issue #890: owner-only permissions on the data directory

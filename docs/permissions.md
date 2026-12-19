@@ -359,6 +359,52 @@ npm test tests/permissions.test.js
 npm test tests/rbac-middleware.test.js
 ```
 
+### Route Auth Policy (source of truth)
+
+`tests/security/route-auth-policy.json` is the authoritative declaration of the
+authentication/authorization chain required for **every** Express route. The
+route security test (`tests/security/route-auth-policy.test.js`) walks the
+router stack after `createApp()` and compares each `METHOD path` against this
+file. It fails when:
+
+- a route exists in the app but is missing from the policy file, or
+- the middleware chain actually mounted is **weaker** than declared (e.g. a
+  route declared `apiKey` is reachable without `requireApiKey`).
+
+Each entry declares a `policy` and, where applicable, the `permission` that
+must be enforced:
+
+| Policy | Required middleware chain |
+| --- | --- |
+| `public` | none (explicitly unauthenticated) |
+| `apiKey` | `requireApiKey` (+ `checkPermission` when a permission is declared) |
+| `admin` | `requireApiKey` + `requireAdmin` |
+| `admin+totp` | `requireApiKey` + `requireAdmin` + TOTP verification |
+
+Example entry:
+
+```json
+{
+  "method": "POST",
+  "path": "/api/v1/donations",
+  "policy": "apiKey",
+  "permission": "donations:create"
+}
+```
+
+#### Adding a new route
+
+1. Mount the route with the middleware chain matching the policy you intend
+   (see `src/bootstrap/routes.js` for the declarative route tables).
+2. Add a matching entry to `tests/security/route-auth-policy.json` with the
+   absolute path, HTTP method, `policy`, and `permission` (if any).
+3. Run `npm test tests/security/route-auth-policy.test.js` (and
+   `node scripts/validate-rbac.js`) to confirm the chain matches the policy.
+
+Routes that are intentionally unauthenticated (e.g. health checks, contract
+events) must still be listed with `"policy": "public"` so the omission is
+explicit and reviewable.
+
 ## Security Best Practices
 
 1. **Always authenticate sensitive endpoints**
