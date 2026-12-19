@@ -369,6 +369,41 @@ function subtractStroops(a, b) {
   return BigInt(a) - BigInt(b);
 }
 
+/**
+ * Parse a non-monetary numeric value from a string.
+ *
+ * Replaces `parseFloat()` for values that are NOT amounts, balances, fees or
+ * limits (e.g. counts, percentages, pagination cursors). Unlike `parseFloat`,
+ * this rejects trailing garbage ("12abc"), exponent-free partial parses and
+ * non-finite results, so callers get a clear error instead of a silently
+ * truncated number.
+ *
+ * @param {(string|number)} value - candidate numeric value
+ * @param {string} [label] - optional label for error messages
+ * @returns {number} finite JS number
+ * @throws {Error} if the value is not a finite number
+ */
+function parseNumber(value, label = 'value') {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      throw new Error(`Invalid ${label}: ${value}`);
+    }
+    return value;
+  }
+  if (typeof value !== 'string') {
+    throw new Error(`Invalid ${label}: ${value}`);
+  }
+  const str = value.trim();
+  if (str === '') {
+    throw new Error(`Invalid ${label}: empty string`);
+  }
+  const num = Number(str);
+  if (!Number.isFinite(num)) {
+    throw new Error(`Invalid ${label}: ${value}`);
+  }
+  return num;
+}
+
 module.exports = {
   STROOPS_PER_XLM,
   BPS_DIVISOR,
@@ -385,4 +420,5 @@ module.exports = {
   applyRatioBps,
   addStroops,
   subtractStroops,
+  parseNumber,
 };

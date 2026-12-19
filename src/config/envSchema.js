@@ -172,13 +172,15 @@ const ENV_VARS = [
 
   // ── Database ────────────────────────────────────────────────────
   { group: G4, name: 'AUDIT_LOG_RETENTION_DAYS', type: 'integer', default: 90, description: 'Number of days to retain audit log entries before they are purged' },
+  { group: G4, name: 'DATA_DIR', type: 'string', default: './data', description: 'Writable directory that holds the database, backups, exports and abuse data (#2209). Relative to the project root; set to `/data` in the container. `DB_PATH`, `BACKUP_DIR`, `EXPORT_DIR`, `ABUSE_DB_PATH` and `MAXMIND_DB_PATH` override individual locations inside it' },
   { group: G4, name: 'DB_ACQUIRE_TIMEOUT', type: 'integer', default: 10000, description: 'Milliseconds to wait for an available pool connection before failing' },
-  { group: G4, name: 'DB_PATH', type: 'string', default: './donations.db', example: './data/stellar_donations.db', description: 'File path to the SQLite database (relative to project root)' },
+  { group: G4, name: 'DB_PATH', type: 'string', example: './data/stellar_donations.db', description: 'File path to the SQLite database (relative to project root). Defaults to `<DATA_DIR>/stellar_donations.db`; `:memory:` uses an in-memory database' },
   { group: G4, name: 'DB_POOL_MAX', type: 'integer', default: 10, description: 'Maximum number of concurrent SQLite connections' },
   { group: G4, name: 'DB_POOL_MIN', type: 'integer', default: 1, description: 'Minimum number of idle connections kept in the SQLite pool' },
   { group: G4, name: 'DB_POOL_SIZE', type: 'integer', default: 5, description: 'Alias for `DB_POOL_MAX`. Maximum number of concurrent SQLite connections' },
   { group: G4, name: 'DB_QUERY_TIMEOUT_MS', type: 'integer', default: 5000, description: 'Timeout (ms) applied to individual SQL queries' },
   { group: G4, name: 'DB_TYPE', type: 'string', default: 'sqlite', description: 'Database driver. Currently only `sqlite` is supported' },
+  { group: G4, name: 'EXPORT_DIR', type: 'string', description: 'Directory where generated data exports are written. Defaults to `<DATA_DIR>/exports`' },
   { group: G4, name: 'MIGRATION_LOCK_POLL_INTERVAL_MS', type: 'integer', default: 500, description: 'Polling interval (ms) when waiting for the migration lock' },
   { group: G4, name: 'MIGRATION_LOCK_TIMEOUT_MS', type: 'integer', default: 30000, description: 'Milliseconds to wait for the advisory migration lock before failing' },
   { group: G4, name: 'RETENTION_AUDIT_LOGS_DAYS', type: 'integer', default: 365, min: 0, description: 'Days before audit-log rows are deleted by the retention job' },
@@ -296,12 +298,12 @@ const ENV_VARS = [
   { group: G12, name: 'GEO_BLOCKED_COUNTRIES', type: 'list', description: 'Comma-separated ISO 3166-1 alpha-2 country codes whose requests are blocked (e.g. `RU,IR,KP`)' },
   { group: G12, name: 'GEO_STRICT_MODE', type: 'boolean', default: true, description: 'When the GeoIP database is unavailable or a lookup fails, block () or allow () the request' },
   { group: G12, name: 'GEOIP_DB_PATH', type: 'string', deprecated: 'use `MAXMIND_DB_PATH`', description: 'Deprecated alias for `MAXMIND_DB_PATH`. Read only when `MAXMIND_DB_PATH` is unset' },
-  { group: G12, name: 'MAXMIND_DB_PATH', type: 'string', default: './data/GeoLite2-Country.mmdb', deprecatedAliases: ['GEOIP_DB_PATH'], description: 'Path to the MaxMind GeoLite2-Country binary database file' },
+  { group: G12, name: 'MAXMIND_DB_PATH', type: 'string', deprecatedAliases: ['GEOIP_DB_PATH'], description: 'Path to the MaxMind GeoLite2-Country binary database file. Defaults to `<DATA_DIR>/GeoLite2-Country.mmdb`' },
 
   // ── Abuse Detection ─────────────────────────────────────────────
   { group: G13, name: 'ABUSE_ANOMALY_THRESHOLD', type: 'number', default: 0.8, min: 0, max: 1, description: 'Anomaly score (0–1) above which a request pattern is flagged as anomalous' },
   { group: G13, name: 'ABUSE_BLOCK_DURATION_MS', type: 'integer', default: 86400000, example: '3600000', description: 'Duration (ms) a flagged IP remains in the suspicious list' },
-  { group: G13, name: 'ABUSE_DB_PATH', type: 'string', description: 'Optional path to a persistent SQLite file for abuse-detection tracking. If unset, tracking is in-memory only' },
+  { group: G13, name: 'ABUSE_DB_PATH', type: 'string', description: 'JSON file where blocked IPs are persisted across restarts. Defaults to `<DATA_DIR>/blockedIps.json`' },
   { group: G13, name: 'ABUSE_PATTERN_THRESHOLD', type: 'integer', default: 5, min: 1, description: 'Number of repeated suspicious patterns that triggers the pattern-detection signal' },
   { group: G13, name: 'ABUSE_SUSPICIOUS_THRESHOLD', type: 'integer', default: 10, example: '100', description: 'Number of requests within `ABUSE_WINDOW_MS` that triggers the burst-detection signal' },
   { group: G13, name: 'ABUSE_VELOCITY_THRESHOLD', type: 'integer', default: 30, min: 1, description: 'Requests within `ABUSE_VELOCITY_WINDOW_MS` that trigger the velocity signal' },
@@ -321,7 +323,7 @@ const ENV_VARS = [
 
   // ── Backup ──────────────────────────────────────────────────────
   { group: G15, name: 'AWS_REGION', type: 'string', default: 'us-east-1', description: 'AWS region used for S3 backup uploads (and KMS if applicable)' },
-  { group: G15, name: 'BACKUP_DIR', type: 'string', default: './data/backups', description: 'Local directory where encrypted database backup files are written' },
+  { group: G15, name: 'BACKUP_DIR', type: 'string', description: 'Local directory where encrypted database backup files are written. Defaults to `<DATA_DIR>/backups`' },
   { group: G15, name: 'BACKUP_INTERVAL_MS', type: 'integer', default: 86400000, example: '3600000', description: 'Interval (ms) between automatic backup runs' },
   { group: G15, name: 'BACKUP_S3_BUCKET', type: 'string', description: 'S3 bucket name for off-site backup upload. When unset, backups are local only' },
   { group: G15, name: 'BACKUP_S3_PREFIX', type: 'string', default: 'backups/', description: 'Key prefix used when uploading backup files to S3' },

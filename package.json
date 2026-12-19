@@ -21,7 +21,6 @@
     "migrate:status": "node src/scripts/migrate-status.js",
     "migrate:check": "node scripts/check-migration-ids.js",
     "test:migrations": "node scripts/test-migrations.js",
-    "migrate:memo": "node src/scripts/addMemoColumn.js",
     "migrate:reencrypt": "node src/scripts/reencrypt-memos.js",
     "test": "jest",
     "test:chaos": "jest tests/chaos --runInBand",
@@ -79,6 +78,7 @@
     "docs:db-schema": "node scripts/generate-database-schema.js",
     "docs:db-schema:check": "node scripts/generate-database-schema.js --check",
     "check:isolation": "node scripts/check-test-isolation.js",
+    "check:import-case": "node scripts/check-import-case.js",
     "check:orphans": "node scripts/check-src-orphans.js",
     "check:prometheus-rules": "node scripts/check-prometheus-rules.js",
     "boot-guard": "node scripts/boot-guard.js",
@@ -106,7 +106,6 @@
     "sqlite3": "^6.0.1",
     "swagger-jsdoc": "^6.3.0",
     "swagger-ui-express": "^5.0.1",
-    "uuid": "^11.1.1",
     "ws": "^8.22.0"
   },
   "optionalDependencies": {
@@ -134,6 +133,7 @@
     "nodemon": "^3.1.14",
     "sql.js": "^1.15.1",
     "supertest": "^7.3.1",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "uuid": "^11.1.1"
   }
 }

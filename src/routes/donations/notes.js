@@ -367,12 +367,14 @@ router.get('/:id/certificate/ipfs', checkPermission(PERMISSIONS.DONATIONS_READ),
       });
       cid = result.cid;
       pinned = result.pinned;
-      await Database.run('UPDATE transactions SET ipfs_cid = ? WHERE id = ?', [cid, donationId]);
+      // Only persist globally addressable CIDs. Local fallback identifiers are
+      // process-local and must be retried on the next request.
+      if (pinned) await Database.run('UPDATE transactions SET ipfs_cid = ? WHERE id = ?', [cid, donationId]);
     }
 
     return res.json({
       success: true,
-      data: { donationId, cid, gateway: `${GATEWAY_URL}/${cid}`, pinned },
+      data: { donationId, cid: pinned ? cid : null, gateway: pinned ? `${GATEWAY_URL}/${cid}` : null, pinned },
     });
   } catch (error) {
     next(error);

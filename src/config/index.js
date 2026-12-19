@@ -24,6 +24,7 @@ const {
 } = require('../constants');
 const { getActiveEnvironment } = require('./stellarEnvironments');
 const { validateEnv } = require('./env');
+const { getDataDir, getDbPath, getBackupDir, getExportDir, getMaxmindDbPath } = require('./paths');
 
 /**
  * Configuration error class for clear error messages
@@ -321,7 +322,10 @@ const buildConfig = (env, isProduction, isTest) => {
   // Database configuration
   const database = {
     type: process.env.DB_TYPE || 'sqlite',
-    path: process.env.DB_PATH || './donations.db',
+    path: getDbPath(),
+    dataDir: getDataDir(),
+    backupDir: getBackupDir(),
+    exportDir: getExportDir(),
   };
 
   // Rate limiting configuration
@@ -485,7 +489,7 @@ const buildConfig = (env, isProduction, isTest) => {
     allowedIPs: process.env.GEO_ALLOWED_IPS
       ? process.env.GEO_ALLOWED_IPS.split(',').map(ip => ip.trim()).filter(Boolean)
       : [],
-    maxmindDbPath: process.env.MAXMIND_DB_PATH || path.join(__dirname, '../../data/GeoLite2-Country.mmdb'),
+    maxmindDbPath: getMaxmindDbPath(),
     strictMode: process.env.GEO_STRICT_MODE !== 'false',
   };
 

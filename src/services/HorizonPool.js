@@ -23,6 +23,61 @@ const DEFAULT_POOL_SIZE = 3;
 const MAX_POOL_SIZE = 10;
 const DEFAULT_COOLDOWN_MS = 30_000;
 const DEFAULT_FAILOVER_THRESHOLD = 3;
+const DEFAULT_RETRY_AFTER_SECONDS = 30;
+
+/**
+ * Endpoint classes used to decide how a Horizon failure is surfaced.
+ *  - read:    balance / sync / query paths
+ *  - submit:  transaction submission paths (may be queued)
+ *  - verify:  transaction verification paths
+ */
+const ENDPOINT_CLASSES = Object.freeze({
+  READ: 'read',
+  SUBMIT: 'submit',
+  VERIFY: 'verify',
+});
+
+/**
+ * Classify a Horizon error into a stable failure kind.
+ * @param {Error & {response?: {status?: number}, status?: number}} err
+ * @returns {'timeout'|'rate_limited'|'unavailable'|'unknown'}
+ */
+function classifyHorizonError(err) {
+  if (!err) return 'unknown';
+  const status = err.status || (err.response && err.response.status);
+  const code = err.code || err.name || '';
+  const message = String(err.message || '');
+
+  if (
+    code === 'ETIMEDOUT' ||
+    code === 'ECONNABORTED' ||
+    /timeout|timed out/i.test(message)
+  ) {
+    return 'timeout';
+  }
+  if (status === 429 || /rate.?limit/i.test(message)) {
+    return 'rate_limited';
+  }
+  if (status >= 500 && status <= 599) {
+    return 'unavailable';
+  }
+  return 'unknown';
+}
+
+/**
+ * Build a 503 error carrying a Retry-After header value.
+ * @param {string} message
+ * @param {number} retryAfterSeconds
+ * @returns {Error & {status: number, retryAfter: number, headers: Object}}
+ */
+function buildServiceUnavailableError(message, retryAfterSeconds) {
+  const retryAfter = Math.max(1, parseInt(retryAfterSeconds, 10) || DEFAULT_RETRY_AFTER_SECONDS);
+  const err = new Error(message);
+  err.status = 503;
+  err.retryAfter = retryAfter;
+  err.headers = { 'Retry-After': String(retryAfter) };
+  return err;
+}
 
 class HorizonPool {
   /**
@@ -49,6 +104,9 @@ class HorizonPool {
     );
     this.cooldownMs = parseInt(opts.cooldownMs || DEFAULT_COOLDOWN_MS, 10);
     this._createHttpClient = opts.createHttpClient || (() => undefined);
+    this.retryAfterSeconds = parseInt(opts.retryAfterSeconds || DEFAULT_RETRY_AFTER_SECONDS, 10);
+    this._circuitBreaker = opts.circuitBreaker || null;
+    this._queuedDonationHandler = opts.queuedDonationHandler || null;
 
     // Pool state
     this._members = [];       // { server, healthy, unhealthyAt, url }
@@ -296,6 +354,67 @@ class HorizonPool {
     }
   }
 
+  /**
+   * Centralised Horizon error mapping.
+   *
+   * Translates timeout / 429 / 5xx failures from Horizon into a consistent
+   * outcome per endpoint class:
+   *  - read:    throws a 503 error with a Retry-After header
+   *  - verify:  throws a 503 error with a Retry-After header
+   *  - submit:  queues the donation (when a queuedDonationHandler is wired)
+   *             and returns { queued: true, ... }; otherwise throws 503.
+   *
+   * @param {Error} err - error thrown by Horizon
+   * @param {Object} ctx
+   * @param {'read'|'submit'|'verify'} [ctx.endpointClass='read']
+   * @param {Object} [ctx.donation] - donation payload for submit queueing
+   * @param {import('@stellar/stellar-sdk').Horizon.Server} [ctx.server] - server to mark unhealthy
+   * @returns {{ queued: boolean, kind: string, retryAfter?: number, id?: string }}
+   * @throws {Error} 503 error with Retry-After for non-queueable failures
+   */
+  handleHorizonError(err, ctx = {}) {
+    const endpointClass = ctx.endpointClass || ENDPOINT_CLASSES.READ;
+    const kind = classifyHorizonError(err);
+
+    if (ctx.server) {
+      this.markUnhealthy(ctx.server);
+    }
+
+    if (kind === 'unknown') {
+      throw err;
+    }
+
+    const retryAfter = this.retryAfterSeconds;
+
+    if (endpointClass === ENDPOINT_CLASSES.SUBMIT && this._queuedDonationHandler) {
+      const queued = this._queuedDonationHandler.enqueue(ctx.donation || {}, {
+        reason: kind,
+        retryAfter,
+      });
+      log.warn('HORIZON_POOL', 'Horizon submit failure — donation queued', {
+        kind,
+        retryAfter,
+        id: queued && queued.id,
+      });
+      return { queued: true, kind, retryAfter, id: queued && queued.id };
+    }
+
+    const message =
+      kind === 'rate_limited'
+        ? 'Horizon is rate limiting requests; retry later'
+        : kind === 'timeout'
+          ? 'Horizon request timed out; retry later'
+          : 'Horizon is unavailable; retry later';
+
+    log.warn('HORIZON_POOL', 'Horizon failure mapped to 503', {
+      kind,
+      endpointClass,
+      retryAfter,
+    });
+
+    throw buildServiceUnavailableError(message, retryAfter);
+  }
+
   get healthyCount() {
     return this._members.filter(m => m.healthy).length;
   }
@@ -309,11 +428,18 @@ class HorizonPool {
    * @returns {{ size: number, healthy: number, unhealthy: number, activeEndpoint: string, endpoints: Array }}
    */
   getStatus() {
+    const breakerState = this._circuitBreaker
+      ? (typeof this._circuitBreaker.getState === 'function'
+          ? this._circuitBreaker.getState()
+          : this._circuitBreaker.state || null)
+      : null;
+
     return {
       size: this.size,
       healthy: this.healthyCount,
       unhealthy: this.unhealthyCount,
       activeEndpoint: this.allEndpoints[this.activeEndpointIndex],
+      circuitBreaker: breakerState,
       endpoints: this._endpointHealth.map(e => ({
         url: e.url,
         isPrimary: e.isPrimary,
@@ -324,5 +450,9 @@ class HorizonPool {
     };
   }
 }
+
+HorizonPool.ENDPOINT_CLASSES = ENDPOINT_CLASSES;
+HorizonPool.classifyHorizonError = classifyHorizonError;
+HorizonPool.buildServiceUnavailableError = buildServiceUnavailableError;
 
 module.exports = HorizonPool;

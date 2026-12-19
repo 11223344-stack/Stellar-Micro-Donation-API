@@ -141,15 +141,32 @@ class CircuitBreaker {
 
   /**
    * Returns a plain-object snapshot suitable for health check responses.
-   * @returns {{ state: string, failures: number, openedAt: string|null }}
+   * @returns {{ state: string, failures: number, openedAt: string|null, retryAfterSeconds: number|null }}
    */
   getStatus() {
     this._pruneWindow();
+    let retryAfterSeconds = null;
+    if (this._state === STATES.OPEN && this._openedAt !== null) {
+      const remainingMs = Math.max(0, this.cooldownMs - (Date.now() - this._openedAt));
+      retryAfterSeconds = Math.ceil(remainingMs / 1000);
+    }
     return {
       state: this._state,
       failures: this._failures.length,
       openedAt: this._openedAt ? new Date(this._openedAt).toISOString() : null,
+      retryAfterSeconds,
     };
+  }
+
+  /**
+   * Seconds a client should wait before retrying while the circuit is open.
+   * Returns 0 when the circuit is not open.
+   * @returns {number}
+   */
+  getRetryAfterSeconds() {
+    if (this._state !== STATES.OPEN || this._openedAt === null) return 0;
+    const remainingMs = Math.max(0, this.cooldownMs - (Date.now() - this._openedAt));
+    return Math.ceil(remainingMs / 1000);
   }
 
   /**
@@ -174,6 +191,7 @@ class CircuitBreaker {
       const err = new Error(`Circuit breaker open: ${this.name} is unavailable`);
       err.status = 503;
       err.circuitOpen = true;
+      err.retryAfter = this.getRetryAfterSeconds();
       throw err;
     }
 
@@ -183,6 +201,7 @@ class CircuitBreaker {
         const err = new Error(`Circuit breaker half-open: ${this.name} probe in progress`);
         err.status = 503;
         err.circuitOpen = true;
+        err.retryAfter = this.getRetryAfterSeconds() || 1;
         throw err;
       }
       return this._runProbe(operation);
@@ -201,6 +220,7 @@ class CircuitBreaker {
     this._openedAt = null;
     this._probeInFlight = false;
     this._persistState(true);
+    log.info('CIRCUIT_BREAKER', 'Circuit manually reset to CLOSED', { name: this.name });
   }
 
   // ─── Private helpers ──────────────────────────────────────────────────────
@@ -308,6 +328,11 @@ class CircuitBreaker {
     this._openedAt = Date.now();
     this._probeInFlight = false;
     this._persistState(false);
+    log.warn('CIRCUIT_BREAKER', 'Circuit opened', {
+      name: this.name,
+      failures: this._failures.length,
+      retryAfterSeconds: this.getRetryAfterSeconds(),
+    });
   }
 
   /** @private */
@@ -393,6 +418,7 @@ class CircuitBreaker {
         if (row.probeHolder && row.probeHolder !== this._instanceId) {
           this._probeInFlight = true;
         }
+        log.info('CIRCUIT_BREAKER', 'State synced from DB: HALF_OPEN', { name: this.name });
       } else if (row.state === STATES.CLOSED && this._state !== STATES.CLOSED) {
         // Another instance's probe succeeded — close locally too
         this._state = STATES.CLOSED;

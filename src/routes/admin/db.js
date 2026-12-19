@@ -6,12 +6,13 @@
  */
 
 const express = require('express');
+const { randomUUID } = require('crypto');
 const fs = require('fs');
-const path = require('path');
 const router = express.Router();
 const { checkPermission } = require('../../middleware/rbac');
 const { PERMISSIONS } = require('../../utils/permissions');
 const Database = require('../../utils/database');
+const { getDbPath } = require('../../config/paths');
 const { createRateLimiter } = require('../../middleware/rateLimiter');
 const asyncHandler = require('../../utils/asyncHandler');
 
@@ -231,7 +232,7 @@ router.get('/stats', dbStatsRateLimiter, checkPermission(PERMISSIONS.ADMIN_ALL),
       return res.json({ success: true, data: statsCache });
     }
 
-    const dbPath = process.env.DB_PATH || path.join(__dirname, '../../../data/stellar_donations.db');
+    const dbPath = getDbPath();
 
     // File sizes
     let fileSizeBytes = 0;
@@ -330,7 +331,7 @@ router.post('/vacuum', checkPermission(PERMISSIONS.ADMIN_ALL), asyncHandler(asyn
   // Run in background
   setImmediate(async () => {
     try {
-      const dbPath = process.env.DB_PATH || path.join(__dirname, '../../../data/stellar_donations.db');
+      const dbPath = getDbPath();
       let sizeBefore = 0;
       try { sizeBefore = fs.statSync(dbPath).size; } catch (_) { /* best-effort */ }
 
@@ -435,7 +436,7 @@ async function runIntegrityCheck() {
  * Returns { jobId } immediately; poll GET /admin/db/integrity-check/:jobId for results.
  */
 router.post('/integrity-check', checkPermission(PERMISSIONS.ADMIN_ALL), asyncHandler(async (req, res) => {
-  const jobId = `integrity-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const jobId = `integrity-${randomUUID()}`;
   const startedAt = Date.now();
   await Database.run(
     `INSERT INTO admin_jobs (job_id, type, status, started_at) VALUES (?, 'integrity', 'running', ?)`,

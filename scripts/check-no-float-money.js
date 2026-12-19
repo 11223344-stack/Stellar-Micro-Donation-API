@@ -98,6 +98,11 @@ const MONETARY_PATTERNS = [
   /donation/i,
   /reserved/i,
   /required/i,
+  /limit/i,
+  /total/i,
+  /min/i,
+  /max/i,
+  /value/i,
 ];
 
 // Patterns to exclude (these are typically non-monetary)
@@ -156,6 +161,28 @@ function extractVarNamesFromLine(line) {
     });
   }
 
+  // parseFloat(expr.prop) / parseFloat(expr['prop']) pattern — capture the trailing property name
+  const parseFloatPropMatches = line.matchAll(/parseFloat\s*\(\s*[a-zA-Z_$][a-zA-Z0-9_$.]*\.([a-zA-Z_$][a-zA-Z0-9_$]*)/g);
+  for (const match of parseFloatPropMatches) {
+    parsed.push({
+      type: 'parseFloat',
+      varName: match[1],
+      index: match.index,
+      full: match[0],
+    });
+  }
+
+  // parseFloat(expr['prop']) pattern
+  const parseFloatBracketMatches = line.matchAll(/parseFloat\s*\(\s*[a-zA-Z_$][a-zA-Z0-9_$.]*\[\s*['"]([a-zA-Z_$][a-zA-Z0-9_$]*)['"]\s*\]/g);
+  for (const match of parseFloatBracketMatches) {
+    parsed.push({
+      type: 'parseFloat',
+      varName: match[1],
+      index: match.index,
+      full: match[0],
+    });
+  }
+
   // Also detect methods called on amounts (e.g., tx.amount.toFixed(), parseFloat(balance))
   // eslint-disable-next-line security/detect-unsafe-regex -- dev-only lint script over repo source lines, not user input
   const floatArithmeticMatches = line.matchAll(/([a-zA-Z_$][a-zA-Z0-9_$.]*)\s*[+\-*/]\s*([a-zA-Z_$][a-zA-Z0-9_$.]*(?:\s*\*\s*[0-9]+)?)/g);
@@ -194,6 +221,22 @@ function scanFile(filePath) {
           varName: v.varName,
           code: line.trim(),
           message: `parseFloat() on monetary field "${v.varName}" — use toStroops()/fromStroops() and BigInt comparisons (docs/adr/004-money-as-stroops.md)`,
+        });
+      }
+    }
+
+    // Also flag parseFloat() applied to monetary arithmetic expressions, e.g. parseFloat(a.amount) * 2
+    const arithmeticParseFloat = line.matchAll(/parseFloat\s*\(([^)]*)\)\s*[+\-*/]/g);
+    for (const match of arithmeticParseFloat) {
+      const expr = match[1];
+      if (isSuspiciouslyMonetary(expr)) {
+        issues.push({
+          line: lineNum + 1,
+          file: filePath,
+          type: 'parseFloat_on_monetary',
+          varName: expr.trim(),
+          code: line.trim(),
+          message: `parseFloat() arithmetic on monetary expression "${expr.trim()}" — use toStroops()/fromStroops() and BigInt arithmetic (docs/adr/004-money-as-stroops.md)`,
         });
       }
     }
@@ -268,6 +311,8 @@ async function main() {
     console.log(`  ${key} (${n} found, ${KNOWN_FLOAT_MONEY.get(key) || 0} allowed)`);
   }
   console.log();
+  console.log('This check is a required CI gate: `npm run check:no-float-money` must pass before merge.');
+  console.log('Wire it into CI (e.g. .github/workflows/*.yml) as a required job so new float-money parsing fails the build.\n');
   process.exit(1);
 }
 

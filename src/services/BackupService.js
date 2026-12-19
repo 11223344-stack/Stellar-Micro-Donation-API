@@ -10,19 +10,29 @@
  */
 
 const fs = require('fs');
+const fsp = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
+const { pipeline } = require('stream/promises');
 const sqlite3 = require('sqlite3').verbose();
 const log = require('../utils/log');
-const { env } = require('../config/env');
 const cryptoCore = require('../utils/crypto');
+const sqliteWriter = require('../utils/sqliteWriter');
 
-const DB_PATH = path.join(__dirname, '../../data/stellar_donations.db');
-// Relative paths resolve against the project root; absolute paths are kept as-is.
-const BACKUP_DIR = env.BACKUP_DIR
-  ? path.resolve(__dirname, '../..', env.BACKUP_DIR)
-  : (process.env.BACKUP_DIR || path.join(__dirname, '../../data/backups'));
+const { getDbPath, getBackupDir } = require('../config/paths');
+
+// Locations come from src/config/paths.js (DATA_DIR, DB_PATH, BACKUP_DIR) (#2209).
+const DB_PATH = getDbPath();
+const BACKUP_DIR = getBackupDir();
+
+// Streaming format constants (v3): the ciphertext is written in fixed-size chunks,
+// each authenticated independently with AES-256-GCM, so backups can be produced
+// and restored without holding the whole database in memory.
+const STREAM_CHUNK_SIZE = 1024 * 1024; // 1 MiB plaintext per chunk
+const STREAM_MAGIC = Buffer.from('SBK3', 'ascii');
+const STREAM_HEADER_LEN = STREAM_MAGIC.length + 1; // magic + keyIdLength
+const STREAM_CHUNK_HEADER_LEN = 4 + cryptoCore.IV_BYTES + cryptoCore.TAG_BYTES; // length + iv + tag
 
 // ─── Backup file format and key management (#1951) ───────────────────────────
 //
@@ -172,6 +182,175 @@ function decryptBuffer(data) {
   throw new Error('Backup could not be decrypted with any configured key');
 }
 
+/**
+ * Build the v3 streaming header: "SBK3" | keyIdLength (1 byte) | keyId (utf8).
+ * @param {string} keyId
+ * @returns {Buffer}
+ */
+function buildStreamHeader(keyId) {
+  const id = Buffer.from(keyId, 'utf8');
+  if (id.length > 255) throw new Error('BACKUP_KEY_ID is too long');
+  return Buffer.concat([STREAM_MAGIC, Buffer.from([id.length]), id]);
+}
+
+/**
+ * Parse a v3 streaming header from the first bytes of a backup file.
+ * @param {Buffer} head
+ * @returns {{keyId: string, headerLength: number}|null}
+ */
+function parseStreamHeader(head) {
+  if (!Buffer.isBuffer(head) || head.length < STREAM_HEADER_LEN) return null;
+  if (!head.subarray(0, STREAM_MAGIC.length).equals(STREAM_MAGIC)) return null;
+  const idLen = head[STREAM_MAGIC.length];
+  const headerLength = STREAM_HEADER_LEN + idLen;
+  if (head.length < headerLength) return null;
+  return { keyId: head.subarray(STREAM_HEADER_LEN, headerLength).toString('utf8'), headerLength };
+}
+
+/**
+ * Resolve the AES key for a v3 stream backup key id.
+ * @param {string} keyId
+ * @returns {Buffer}
+ */
+function resolveStreamKey(keyId) {
+  const keyring = getBackupKeyring();
+  const key = keyring.byId.get(keyId);
+  if (!key) {
+    throw new Error(`No backup key configured for key id "${keyId}". Add it to BACKUP_PREVIOUS_KEYS.`);
+  }
+  return key;
+}
+
+/**
+ * Encrypt a readable stream of plaintext into a v3 chunked-AES-GCM readable stream.
+ * Each chunk is: uint32BE(ciphertextLength) | iv (12) | tag (16) | ciphertext.
+ * @param {string} keyId
+ * @param {Buffer} key
+ * @returns {import('stream').Transform}
+ */
+function createBackupEncryptStream(keyId, key) {
+  const { Transform } = require('stream');
+  let pending = Buffer.alloc(0);
+  let headerWritten = false;
+
+  const encryptChunk = (chunk) => {
+    const { iv, tag, ciphertext } = cryptoCore.seal(key, chunk);
+    const lenBuf = Buffer.alloc(4);
+    lenBuf.writeUInt32BE(ciphertext.length, 0);
+    return Buffer.concat([lenBuf, iv, tag, ciphertext]);
+  };
+
+  return new Transform({
+    transform(chunk, _enc, cb) {
+      try {
+        const out = [];
+        if (!headerWritten) {
+          out.push(buildStreamHeader(keyId));
+          headerWritten = true;
+        }
+        pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+        while (pending.length >= STREAM_CHUNK_SIZE) {
+          out.push(encryptChunk(pending.subarray(0, STREAM_CHUNK_SIZE)));
+          pending = pending.subarray(STREAM_CHUNK_SIZE);
+        }
+        cb(null, out.length ? Buffer.concat(out) : undefined);
+      } catch (err) {
+        cb(err);
+      }
+    },
+    flush(cb) {
+      try {
+        const out = [];
+        if (!headerWritten) {
+          out.push(buildStreamHeader(keyId));
+          headerWritten = true;
+        }
+        if (pending.length > 0) {
+          out.push(encryptChunk(pending));
+          pending = Buffer.alloc(0);
+        }
+        cb(null, out.length ? Buffer.concat(out) : undefined);
+      } catch (err) {
+        cb(err);
+      }
+    },
+  });
+}
+
+/**
+ * Decrypt a v3 chunked-AES-GCM readable stream into a plaintext readable stream.
+ * @param {Buffer} key
+ * @param {number} headerLength
+ * @returns {import('stream').Transform}
+ */
+function createBackupDecryptStream(key, headerLength) {
+  const { Transform } = require('stream');
+  let pending = Buffer.alloc(0);
+  let skip = headerLength;
+
+  const decryptChunk = (body) => {
+    const iv = body.subarray(0, cryptoCore.IV_BYTES);
+    const tag = body.subarray(cryptoCore.IV_BYTES, cryptoCore.IV_BYTES + cryptoCore.TAG_BYTES);
+    const ciphertext = body.subarray(cryptoCore.IV_BYTES + cryptoCore.TAG_BYTES);
+    return cryptoCore.open(key, { iv, tag, ciphertext });
+  };
+
+  return new Transform({
+    transform(chunk, _enc, cb) {
+      try {
+        let buf = chunk;
+        if (skip > 0) {
+          const drop = Math.min(skip, buf.length);
+          buf = buf.subarray(drop);
+          skip -= drop;
+          if (buf.length === 0) return cb();
+        }
+        pending = pending.length ? Buffer.concat([pending, buf]) : buf;
+        const out = [];
+        while (pending.length >= 4) {
+          const cipherLen = pending.readUInt32BE(0);
+          const total = 4 + cryptoCore.IV_BYTES + cryptoCore.TAG_BYTES + cipherLen;
+          if (pending.length < total) break;
+          out.push(decryptChunk(pending.subarray(4, total)));
+          pending = pending.subarray(total);
+        }
+        cb(null, out.length ? Buffer.concat(out) : undefined);
+      } catch (err) {
+        cb(err);
+      }
+    },
+    flush(cb) {
+      try {
+        if (pending.length !== 0) {
+          return cb(new Error('Truncated backup stream'));
+        }
+        cb();
+      } catch (err) {
+        cb(err);
+      }
+    },
+  });
+}
+
+/**
+ * Detect the backup format by reading the first bytes of a file.
+ * @param {string} filePath
+ * @returns {Promise<'v3'|'v2'|'v1'>}
+ */
+async function detectBackupFormat(filePath) {
+  const handle = await fsp.open(filePath, 'r');
+  try {
+    const head = Buffer.alloc(512);
+    const { bytesRead } = await handle.read(head, 0, head.length, 0);
+    const slice = head.subarray(0, bytesRead);
+    if (parseStreamHeader(slice)) return 'v3';
+    if (readBackupKeyId(slice) !== null) return 'v2';
+    return 'v1';
+  } finally {
+    await handle.close();
+  }
+}
+
 class BackupService {
   /**
    * @param {object} [options]
@@ -182,7 +361,9 @@ class BackupService {
    * @param {string} [options.s3Prefix]     - Key prefix inside the bucket (default: 'backups/')
    */
   constructor(options = {}) {
-    this.dbPath = options.dbPath || DB_PATH;
+    this.dbPath = options.dbPath || process.env.DB_PATH
+      ? path.resolve(options.dbPath || process.env.DB_PATH)
+      : DB_PATH;
     this.backupDir = options.backupDir || BACKUP_DIR;
     this.s3 = options.s3 || null;
     this.s3Bucket = options.s3Bucket || process.env.BACKUP_S3_BUCKET || null;
@@ -194,10 +375,11 @@ class BackupService {
   /**
    * Create an encrypted backup of the SQLite database.
    *
-   * Reads the live database file, encrypts it with AES-256-GCM, writes it to
-   * the local backup directory, and optionally uploads it to S3.
+   * Produces a consistent snapshot via the SQLite online backup API, runs
+   * PRAGMA integrity_check on the snapshot, then streams the snapshot through
+   * AES-256-GCM into the local backup directory (and optionally S3).
    *
-   * @returns {Promise<{backupId: string, filePath: string, size: number, createdAt: string}>}
+   * @returns {Promise<{backupId: string, filePath: string, size: number, createdAt: string, sourcePath: string, sourceSize: number, integrityCheck: {ok: boolean, result: string[]}}>}
    */
   async backup() {
     const backupId = `backup_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
@@ -205,37 +387,74 @@ class BackupService {
 
     log.info('BACKUP', 'Starting database backup', { backupId, dbPath: this.dbPath });
 
-    if (!fs.existsSync(this.dbPath)) {
+    try {
+      await fsp.access(this.dbPath);
+    } catch (_) {
       throw new Error(`Database file not found: ${this.dbPath}`);
     }
 
-    const raw = fs.readFileSync(this.dbPath);
-    const encrypted = encryptBuffer(raw);
+    const sourceStat = await fsp.stat(this.dbPath);
 
-    if (!fs.existsSync(this.backupDir)) {
-      fs.mkdirSync(this.backupDir, { recursive: true });
+    // 1. Consistent snapshot via SQLite online backup API.
+    const snapshotPath = path.join(os.tmpdir(), `snapshot_${backupId}_${Date.now()}.db`);
+    await sqliteWriter.createSnapshot(this.dbPath, snapshotPath);
+
+    let integrityCheck;
+    try {
+      // 2. Validate the snapshot before encrypting it.
+      integrityCheck = await this._checkIntegrity(snapshotPath);
+      if (!integrityCheck.ok) {
+        throw new Error(`Snapshot failed integrity_check: ${integrityCheck.result.join('; ')}`);
+      }
+
+      // 3. Stream the snapshot through the cipher into the backup file.
+      await fsp.mkdir(this.backupDir, { recursive: true });
+      const filePath = path.join(this.backupDir, fileName);
+      const { active } = getBackupKeyring();
+      const tmpOut = `${filePath}.tmp`;
+
+      await pipeline(
+        fs.createReadStream(snapshotPath),
+        createBackupEncryptStream(active.id, active.key),
+        fs.createWriteStream(tmpOut)
+      );
+      await fsp.rename(tmpOut, filePath);
+
+      const outStat = await fsp.stat(filePath);
+      const meta = {
+        backupId,
+        filePath,
+        size: outStat.size,
+        keyId: active.id,
+        sourcePath: this.dbPath,
+        sourceSize: sourceStat.size,
+        integrityCheck,
+        createdAt: new Date().toISOString(),
+      };
+
+      if (this.s3 && this.s3Bucket) {
+        await this._uploadToS3(fileName, filePath);
+        meta.s3Key = `${this.s3Prefix}${fileName}`;
+        log.info('BACKUP', 'Backup uploaded to S3', { backupId, s3Key: meta.s3Key });
+      }
+
+      log.info('BACKUP', 'Backup completed', { backupId, size: meta.size, integrityOk: integrityCheck.ok });
+      return meta;
+    } finally {
+      try { await fsp.unlink(snapshotPath); } catch (_) { /* ignore */ }
     }
+  }
 
-    const filePath = path.join(this.backupDir, fileName);
-    fs.writeFileSync(filePath, encrypted);
-
-    const meta = {
-      backupId,
-      filePath,
-      size: encrypted.length,
-      keyId: readBackupKeyId(encrypted),
-      createdAt: new Date().toISOString(),
-    };
-
-    if (this.s3 && this.s3Bucket) {
-      await this._uploadToS3(fileName, encrypted);
-      meta.s3Key = `${this.s3Prefix}${fileName}`;
-      log.info('BACKUP', 'Backup uploaded to S3', { backupId, s3Key: meta.s3Key });
-    }
-
-    log.info('BACKUP', 'Backup completed', { backupId, size: meta.size });
-    await this.verifyBackup(backupId);
-    return meta;
+  /**
+   * Run PRAGMA integrity_check against a database file.
+   * @param {string} dbFile
+   * @returns {Promise<{ok: boolean, result: string[]}>}
+   * @private
+   */
+  async _checkIntegrity(dbFile) {
+    const rows = await this._runSqliteQuery(dbFile, 'PRAGMA integrity_check');
+    const result = rows.map((r) => r.integrity_check);
+    return { ok: result.length === 1 && result[0] === 'ok', result };
   }
 
   /**
@@ -252,19 +471,18 @@ class BackupService {
     const filePath = path.join(this.backupDir, `${backupId}.enc`);
     const checkedAt = new Date().toISOString();
 
-    if (!fs.existsSync(filePath)) {
+    try {
+      await fsp.access(filePath);
+    } catch (_) {
       throw new Error(`Backup not found: ${backupId}`);
     }
-
-    const encrypted = fs.readFileSync(filePath);
-    const decrypted = decryptBuffer(encrypted);
 
     const tmpFile = path.join(os.tmpdir(), `verify_${backupId}_${Date.now()}.db`);
     let passed = false;
     let details = {};
 
     try {
-      fs.writeFileSync(tmpFile, decrypted);
+      await this._decryptBackupToFile(filePath, tmpFile);
 
       try {
         const integrityResult = await this._runSqliteQuery(tmpFile, 'PRAGMA integrity_check');
@@ -294,7 +512,7 @@ class BackupService {
         details = { error: sqliteErr.message };
       }
     } finally {
-      try { fs.unlinkSync(tmpFile); } catch (_) { /* ignore */ }
+      try { await fsp.unlink(tmpFile); } catch (_) { /* ignore */ }
     }
 
     const verification = { backupId, passed, checkedAt, details };
@@ -337,13 +555,55 @@ class BackupService {
    * @private
    */
   async _getRowCount(dbFile, table) {
-    if (!fs.existsSync(dbFile)) return 0;
     try {
-      const rows = await this._runSqliteQuery(dbFile, `SELECT COUNT(*) as count FROM "${table}"`);
+      await fsp.access(dbFile);
+    } catch (_) {
+      return 0;
+    }
+    try {
+      const rows = await this._runSqliteQuery(dbFile, `SELECT COUNT(*) AS count FROM "${table}"`);
       return rows[0] ? rows[0].count : 0;
     } catch (_) {
       return 0;
     }
+  }
+
+  /**
+   * Decrypt a backup file (v3 stream, v2, or legacy v1) into a plaintext file
+   * without loading the whole backup into memory.
+   * @param {string} filePath
+   * @param {string} outPath
+   * @returns {Promise<{keyId: string|null}>}
+   * @private
+   */
+  async _decryptBackupToFile(filePath, outPath) {
+    const format = await detectBackupFormat(filePath);
+
+    if (format === 'v3') {
+      const handle = await fsp.open(filePath, 'r');
+      let header;
+      try {
+        const head = Buffer.alloc(512);
+        const { bytesRead } = await handle.read(head, 0, head.length, 0);
+        header = parseStreamHeader(head.subarray(0, bytesRead));
+      } finally {
+        await handle.close();
+      }
+      if (!header) throw new Error('Invalid backup stream header');
+      const key = resolveStreamKey(header.keyId);
+      await pipeline(
+        fs.createReadStream(filePath),
+        createBackupDecryptStream(key, header.headerLength),
+        fs.createWriteStream(outPath)
+      );
+      return { keyId: header.keyId };
+    }
+
+    // v2 / v1: whole-file AES-GCM. Read asynchronously; these formats are legacy.
+    const encrypted = await fsp.readFile(filePath);
+    const decrypted = decryptBuffer(encrypted);
+    await fsp.writeFile(outPath, decrypted);
+    return { keyId: readBackupKeyId(encrypted) };
   }
 
   /**
@@ -371,26 +631,28 @@ class BackupService {
       throw new Error(`Path traversal detected in backupId: ${backupId}`);
     }
 
-    if (!fs.existsSync(filePath)) {
+    try {
+      await fsp.access(filePath);
+    } catch (_) {
       throw new Error(`Backup not found: ${backupId}`);
     }
 
-    const encrypted = fs.readFileSync(filePath);
-    const decrypted = decryptBuffer(encrypted);
-
-    // Atomically replace: write to temp, rename
+    // Atomically replace: stream-decrypt to temp, then rename
     const tmpPath = `${this.dbPath}.restore-tmp`;
     const prePath = `${this.dbPath}.pre-restore`;
 
-    fs.writeFileSync(tmpPath, decrypted);
+    const { keyId } = await this._decryptBackupToFile(filePath, tmpPath);
 
-    if (fs.existsSync(this.dbPath)) {
-      fs.renameSync(this.dbPath, prePath);
+    try {
+      await fsp.access(this.dbPath);
+      await fsp.rename(this.dbPath, prePath);
+    } catch (_) {
+      // No existing database to preserve.
     }
 
-    fs.renameSync(tmpPath, this.dbPath);
+    await fsp.rename(tmpPath, this.dbPath);
 
-    const result = { backupId, keyId: readBackupKeyId(encrypted), restoredAt: new Date().toISOString() };
+    const result = { backupId, keyId, restoredAt: new Date().toISOString() };
     log.info('BACKUP', 'Database restore completed', result);
     return result;
   }
@@ -418,7 +680,13 @@ class BackupService {
    */
   async hasBackup(backupId) {
     const filePath = this.resolveBackupPath(backupId);
-    return Boolean(filePath && fs.existsSync(filePath));
+    if (!filePath) return false;
+    try {
+      await fsp.access(filePath);
+      return true;
+    } catch (_) {
+      return false;
+    }
   }
 
   /**
@@ -427,42 +695,46 @@ class BackupService {
    * @returns {Promise<Array<{backupId: string, filePath: string, size: number, createdAt: string}>>}
    */
   async listBackups() {
-    if (!fs.existsSync(this.backupDir)) {
+    let entries;
+    try {
+      entries = await fsp.readdir(this.backupDir);
+    } catch (_) {
       return [];
     }
 
-    const files = fs.readdirSync(this.backupDir)
-      .filter(f => f.endsWith('.enc'));
+    const files = entries.filter(f => f.endsWith('.enc'));
 
-    return files
-      .map(f => {
-        const filePath = path.join(this.backupDir, f);
-        const stat = fs.statSync(filePath);
-        return {
-          backupId: f.replace('.enc', ''),
-          filePath,
-          size: stat.size,
-          createdAt: stat.birthtime.toISOString(),
-        };
-      })
-      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    const results = await Promise.all(files.map(async (f) => {
+      const filePath = path.join(this.backupDir, f);
+      const stat = await fsp.stat(filePath);
+      return {
+        backupId: f.replace('.enc', ''),
+        filePath,
+        size: stat.size,
+        createdAt: stat.birthtime.toISOString(),
+      };
+    }));
+
+    return results.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
   }
 
   /**
-   * Upload encrypted backup buffer to S3-compatible storage.
+   * Upload an encrypted backup file to S3-compatible storage using a stream.
    * @param {string} fileName
-   * @param {Buffer} data
+   * @param {string} filePath
    * @returns {Promise<void>}
    * @private
    */
-  async _uploadToS3(fileName, data) {
+  async _uploadToS3(fileName, filePath) {
     const key = `${this.s3Prefix}${fileName}`;
+    const stat = await fsp.stat(filePath);
     // Compatible with AWS SDK v3 S3Client.send(new PutObjectCommand(...))
     const { PutObjectCommand } = require('@aws-sdk/client-s3');
     await this.s3.send(new PutObjectCommand({
       Bucket: this.s3Bucket,
       Key: key,
-      Body: data,
+      Body: fs.createReadStream(filePath),
+      ContentLength: stat.size,
       ContentType: 'application/octet-stream',
     }));
   }

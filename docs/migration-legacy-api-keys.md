@@ -63,8 +63,11 @@ sum by (key_id_hash) (increase(legacy_api_key_usage_total[7d]))
 
 ## Step 5 — Remove `API_KEYS`
 
-Once usage is zero, remove `API_KEYS` from your environment. The server starts
-without it; startup checks only report it as informational.
+Once usage is zero, remove `API_KEYS` from your environment and remove the
+`api_keys` Docker secret or Kubernetes Secret entry. The server starts without
+it; startup checks only report it as informational. The production Compose and
+Kubernetes examples retain the legacy secret only to support deployments during
+the migration window; they must not be treated as a permanent source of keys.
 
 ## Testing the cut-over early
 

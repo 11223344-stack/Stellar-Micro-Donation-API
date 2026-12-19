@@ -15,11 +15,14 @@
 const fs = require('fs');
 const path = require('path');
 const log = require('../utils/log');
-const { v4: uuidv4 } = require('uuid');
+const { randomUUID: uuidv4 } = require('crypto');
 const timerRegistry = require('../utils/timerRegistry');
 const { getRateLimitStore } = require('./rateLimitStores');
 
-const DB_PATH = process.env.ABUSE_DB_PATH || path.join(__dirname, '../../../data/blockedIps.json');
+const { getAbuseDbPath } = require('../config/paths');
+
+// DATA_DIR / ABUSE_DB_PATH (#2209). The old default resolved outside the repository.
+const DB_PATH = getAbuseDbPath();
 
 /**
  * Pluggable detector contract:

@@ -38,7 +38,7 @@ class TranslationDoc {
     await initTable();
 
     const allowedColumns = ['key', 'translations', 'updated_at'];
-    let selectClause = '*';
+    let selectClause = allowedColumns.map(field => `"${field}"`).join(', ');
 
     if (projection) {
       let fields = [];
@@ -75,10 +75,15 @@ class TranslationDoc {
   static async findOne(filter = {}) {
     await initTable();
     if (filter.key !== undefined) {
-      const row = await Database.get(`SELECT * FROM translations WHERE key = ?`, [filter.key]);
+      const row = await Database.get(
+        `SELECT "key", "translations", "updated_at" FROM translations WHERE key = ?`,
+        [filter.key]
+      );
       return row ? new TranslationDoc(row) : null;
     }
-    const row = await Database.get(`SELECT * FROM translations LIMIT 1`);
+    const row = await Database.get(
+      `SELECT "key", "translations", "updated_at" FROM translations LIMIT 1`
+    );
     return row ? new TranslationDoc(row) : null;
   }
 }

@@ -67,6 +67,48 @@ function fromStroops(stroops) {
 }
 
 /**
+ * Parse a monetary amount into integer stroops without floating-point arithmetic.
+ * Accepts a decimal string or number and validates it is a finite, non-negative
+ * value with at most 7 decimal places.
+ *
+ * @param {string|number} amount
+ * @returns {{ valid: boolean, stroops?: bigint, value?: number, error?: string }}
+ */
+function parseAmountToStroops(amount) {
+  if (amount === null || amount === undefined || amount === '') {
+    return { valid: false, error: 'Amount is required' };
+  }
+
+  const str = String(amount).trim();
+  if (!/^\d+(\.\d+)?$/.test(str)) {
+    return { valid: false, error: 'Amount must be a non-negative decimal number' };
+  }
+
+  const [, frac = ''] = str.split('.');
+  if (frac.length > 7) {
+    return { valid: false, error: 'Amount cannot have more than 7 decimal places' };
+  }
+
+  let stroops;
+  try {
+    stroops = toStroops(str);
+  } catch (err) {
+    return { valid: false, error: err.message };
+  }
+
+  if (stroops <= 0n) {
+    return { valid: false, error: 'Amount must be greater than zero' };
+  }
+
+  const numeric = Number(str);
+  if (!Number.isFinite(numeric)) {
+    return { valid: false, error: 'Amount is out of range' };
+  }
+
+  return { valid: true, stroops, value: numeric };
+}
+
+/**
  * Ensure asset metadata row exists, atomically add issued/burned deltas.
  * Deltas are integer stroops; the UPDATE is a single atomic statement so
  * concurrent writers cannot lose updates.
@@ -136,7 +178,7 @@ router.post('/issue', requireAdmin(), payloadSizeLimiter(ENDPOINT_LIMITS.asset),
       });
     }
 
-    const amountResult = validateFloat(amount);
+    const amountResult = parseAmountToStroops(amount);
     if (!amountResult.valid) {
       return res.status(400).json({ success: false, error: `Invalid amount: ${amountResult.error}` });
     }
@@ -144,8 +186,8 @@ router.post('/issue', requireAdmin(), payloadSizeLimiter(ENDPOINT_LIMITS.asset),
     const stellar = getStellarService();
     const result = await stellar.issueAsset(issuerSecret, assetCode, amount, distributor);
 
-    await upsertAssetRecord(assetCode, result.issuerPublic, amountResult.value, 0);
-    await upsertHolding(assetCode, result.issuerPublic, distributor, amountResult.value);
+    await upsertAssetRecord(assetCode, result.issuerPublic, amountResult.stroops, 0);
+    await upsertHolding(assetCode, result.issuerPublic, distributor, amountResult.stroops);
 
     await AuditLogService.log({
       category: AuditLogService.CATEGORY.FINANCIAL_OPERATION,
@@ -210,7 +252,7 @@ router.post('/:code/distribute', requireAdmin(), payloadSizeLimiter(ENDPOINT_LIM
       });
     }
 
-    const amountResult = validateFloat(amount);
+    const amountResult = parseAmountToStroops(amount);
     if (!amountResult.valid) {
       return res.status(400).json({ success: false, error: `Invalid amount: ${amountResult.error}` });
     }
@@ -223,8 +265,8 @@ router.post('/:code/distribute', requireAdmin(), payloadSizeLimiter(ENDPOINT_LIM
     // Update local holdings: deduct from distributor, credit recipient
     const StellarSdk = require('../services/stellar/sdk.js');
     const distributorPublic = StellarSdk.Keypair.fromSecret(distributorSecret).publicKey();
-    await upsertHolding(code, issuerPublicKey, distributorPublic, -amountResult.value);
-    await upsertHolding(code, issuerPublicKey, recipientPublicKey, amountResult.value);
+    await upsertHolding(code, issuerPublicKey, distributorPublic, -amountResult.stroops);
+    await upsertHolding(code, issuerPublicKey, recipientPublicKey, amountResult.stroops);
 
     await AuditLogService.log({
       category: AuditLogService.CATEGORY.FINANCIAL_OPERATION,
@@ -291,7 +333,7 @@ router.post('/burn', checkPermission(PERMISSIONS.DONATIONS_CREATE), payloadSizeL
       });
     }
 
-    const amountResult = validateFloat(amount);
+    const amountResult = parseAmountToStroops(amount);
     if (!amountResult.valid) {
       return res.status(400).json({ success: false, error: `Invalid amount: ${amountResult.error}` });
     }
@@ -309,9 +351,9 @@ router.post('/burn', checkPermission(PERMISSIONS.DONATIONS_CREATE), payloadSizeL
     );
 
     if (holding) {
-      await upsertHolding(assetCode, issuerPublic, holding.holderPublicKey, -amountResult.value);
+      await upsertHolding(assetCode, issuerPublic, holding.holderPublicKey, -amountResult.stroops);
     }
-    await upsertAssetRecord(assetCode, issuerPublic, 0, amountResult.value);
+    await upsertAssetRecord(assetCode, issuerPublic, 0, amountResult.stroops);
 
     return res.status(200).json({
       success: true,
@@ -506,7 +548,7 @@ router.post('/:code/clawback', requireAdmin(), payloadSizeLimiter(ENDPOINT_LIMIT
       return res.status(400).json({ success: false, error: 'Invalid asset code.' });
     }
 
-    const amountResult = validateFloat(amount);
+    const amountResult = parseAmountToStroops(amount);
     if (!amountResult.valid) {
       return res.status(400).json({ success: false, error: `Invalid amount: ${amountResult.error}` });
     }
@@ -554,3 +596,6 @@ router.post('/:code/clawback', requireAdmin(), payloadSizeLimiter(ENDPOINT_LIMIT
 }));
 
 module.exports = router;
+</｜｜DSML｜｜ parameter>
+</｜｜DSML｜｜ invoke>
+</｜｜DSML｜｜ calls>
