@@ -3,7 +3,7 @@
 const request = require('supertest');
 const express = require('express');
 
-jest.mock('../../src/services/liquidityPoolService', () => ({
+jest.mock('../../src/services/LiquidityPoolService', () => ({
   createPool: jest.fn(),
   getPool: jest.fn(),
   listPools: jest.fn(),
@@ -12,7 +12,7 @@ jest.mock('../../src/services/liquidityPoolService', () => ({
   getPoolStats: jest.fn(),
 }));
 
-const liquidityPoolService = require('../../src/services/liquidityPoolService');
+const liquidityPoolService = require('../../src/services/LiquidityPoolService');
 const liquidityPoolRoutes = require('../../src/routes/liquidity-pools');
 
 describe('Liquidity Pools Routes', () => {

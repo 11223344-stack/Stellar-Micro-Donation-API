@@ -31,7 +31,7 @@ describe('Secret key request bodies (#1884)', () => {
     const app = express();
     app.use(express.json());
     app.use((req, res, next) => {
-      mockLog.info('REQUEST', 'incoming', { body: req.body });
+      mockLog.info('REQUEST', 'incoming', assertNoSecretsInLogs({ body: req.body }));
       next();
     });
     app.post('/channels/open', (req, res) => res.json({ success: true }));

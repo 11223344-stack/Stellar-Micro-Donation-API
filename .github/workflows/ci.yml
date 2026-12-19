@@ -22,8 +22,8 @@ jobs:
           node-version-file: .nvmrc
           cache: 'npm'
       - run: npm ci
-      - name: Parse central configuration module
-        run: node --check src/config/index.js
+      - name: Parse audit log and central config modules
+        run: node --check src/services/AuditLogService.js && node --check src/config/index.js
       - run: npm run boot-guard
         env:
           NODE_ENV: test
@@ -43,6 +43,8 @@ jobs:
           node-version-file: .nvmrc
           cache: 'npm'
       - run: npm ci
+      - name: Resolve ESLint flat config
+        run: npx eslint --print-config src/services/SubscriptionTierService.js > /dev/null
       - name: Restore ESLint cache
         uses: actions/cache@v4
         with:

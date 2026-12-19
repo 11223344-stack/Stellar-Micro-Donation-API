@@ -241,3 +241,16 @@ jobs:
               repo: context.repo.repo,
               body: body
             });
+
+  notify-scheduled-failure:
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    needs: [build-and-scan]
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/notify-scheduled-failure
+        with:
+          workflow-name: Container Image Vulnerability Scan
+          status: ${{ needs.build-and-scan.result }}

@@ -27,7 +27,7 @@ const TEST_DB_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'anon-donations-'));
 const TEST_DB_PATH = path.join(TEST_DB_DIR, 'test-anonymous-donations.sqlite');
 process.env.DB_PATH = TEST_DB_PATH;
 
-const db = require('../../src/config/database');
+const db = require('../../src/utils/database');
 const Transaction = require('../../src/models/transaction');
 
 async function clearDb() {

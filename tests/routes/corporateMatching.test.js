@@ -15,7 +15,7 @@ const request = require('supertest');
 // Module mocks (must be declared before requiring the app)
 // ---------------------------------------------------------------------------
 
-jest.mock('../../src/services/corporateMatchingService', () => ({
+jest.mock('../../src/services/CorporateMatchingService', () => ({
   createMatch: jest.fn(),
   listMatches: jest.fn(),
   getMatch: jest.fn(),
@@ -31,7 +31,7 @@ jest.mock('../../src/middleware/auth', () => ({
   requireRole: () => (_req, _res, next) => next(),
 }));
 
-const corporateMatchingService = require('../../src/services/corporateMatchingService');
+const corporateMatchingService = require('../../src/services/CorporateMatchingService');
 const app = require('../../src/app');
 
 // ---------------------------------------------------------------------------

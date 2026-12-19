@@ -7,11 +7,11 @@
 const request = require('supertest');
 const express = require('express');
 
-jest.mock('../../src/services/TierService', () => ({
+jest.mock('../../src/services/SubscriptionTierService', () => ({
   getPublicTiers: jest.fn(),
 }));
 
-const TierService = require('../../src/services/TierService');
+const TierService = require('../../src/services/SubscriptionTierService');
 const tiersRouter = require('../../src/routes/tiers');
 
 describe('Public tiers routes (#793)', () => {

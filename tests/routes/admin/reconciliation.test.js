@@ -12,12 +12,12 @@ const request = require('supertest');
 
 // Mock the reconciliation service before requiring the app so the route
 // picks up the mocked implementation.
-jest.mock('../../../src/services/ReconciliationService', () => ({
+jest.mock('../../../src/services/TransactionReconciliationService', () => ({
   runReconciliation: jest.fn(),
   getReconciliationStatus: jest.fn(),
 }));
 
-const ReconciliationService = require('../../../src/services/ReconciliationService');
+const ReconciliationService = require('../../../src/services/TransactionReconciliationService');
 
 describe('Admin reconciliation job endpoint (issue #67)', () => {
   let app;

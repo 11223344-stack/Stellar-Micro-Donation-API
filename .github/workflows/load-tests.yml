@@ -65,3 +65,16 @@ jobs:
           name: load-test-report
           path: reports/load/
           retention-days: 30
+
+  notify-scheduled-failure:
+    if: always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    needs: [load-test]
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: ./.github/actions/notify-scheduled-failure
+        with:
+          workflow-name: Load Tests
+          status: ${{ needs.load-test.result }}
