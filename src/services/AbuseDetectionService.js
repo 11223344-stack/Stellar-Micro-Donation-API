@@ -5,8 +5,12 @@
  * velocity, anomaly). Detector state is backed by the shared rate-limit
  * store (Redis when configured) so counters are shared across instances.
  *
- * Tracks suspicious patterns per IP, auto-blocks repeat offenders
- * Persists blocks with expiry in data/blockedIps.json
+ * Tracks suspicious patterns per IP, auto-blocks repeat offenders.
+ * Blocks are persisted in the shared `blocked_ips` table (migration 065) and
+ * read through a short per-instance TTL cache (ABUSE_BLOCKLIST_CACHE_TTL_MS),
+ * so a block created on one replica takes effect on every replica within the
+ * TTL (#2211). A legacy JSON blocklist, if present, is imported once on first
+ * start and renamed to `*.migrated`.
  * Admin API for management
  *
  * Threshold: 10 suspicious events in 1 hour → auto-block 24h
@@ -17,9 +21,48 @@ const path = require('path');
 const log = require('../utils/log');
 const { v4: uuidv4 } = require('uuid');
 const timerRegistry = require('../utils/timerRegistry');
+const { readEnv } = require('../config/env');
+const Database = require('../utils/database');
 const { getRateLimitStore } = require('./rateLimitStores');
 
-const DB_PATH = process.env.ABUSE_DB_PATH || path.join(__dirname, '../../../data/blockedIps.json');
+/**
+ * Default location of the legacy JSON blocklist: `<repo>/data/blockedIps.json`.
+ * From src/services/ the repository root is two levels up (#2210).
+ */
+const DEFAULT_LEGACY_BLOCKLIST_PATH = path.join(__dirname, '..', '..', 'data', 'blockedIps.json');
+
+/**
+ * Where releases before #2210 wrote the file by mistake (three levels up, i.e.
+ * outside the repository; `/data/blockedIps.json` in the Docker image). Still
+ * checked on first start so blocks written there are not lost.
+ */
+const PRE_2210_LEGACY_BLOCKLIST_PATH = path.join(__dirname, '..', '..', '..', 'data', 'blockedIps.json');
+
+/**
+ * Resolve the legacy JSON blocklist path: ABUSE_DB_PATH when set, otherwise
+ * the repository's data directory.
+ * @returns {string} absolute path
+ */
+function resolveLegacyBlocklistPath() {
+  const configured = readEnv('ABUSE_DB_PATH');
+  return configured ? path.resolve(configured) : DEFAULT_LEGACY_BLOCKLIST_PATH;
+}
+
+function isTestEnv() {
+  return process.env.NODE_ENV === 'test' || process.env.NODE_ENV === 'testing';
+}
+
+/** Map a blocked_ips row to the in-memory block shape used by callers. */
+function rowToBlock(row) {
+  return {
+    id: row.id,
+    ip: row.ip,
+    reason: row.reason,
+    blockedAt: Number(row.created_at),
+    expiresAt: Number(row.expires_at),
+    createdBy: row.created_by,
+  };
+}
 
 /**
  * Pluggable detector contract:
@@ -95,8 +138,29 @@ class AnomalyDetector {
 }
 
 class AbuseDetectionService {
-  constructor() {
-    this.blockedIps = this.loadBlocked();
+  /**
+   * @param {object} [options]
+   * @param {boolean} [options.persist] Read/write the `blocked_ips` table.
+   *   Defaults to true outside the test environment.
+   * @param {number} [options.cacheTtlMs] Blocklist cache TTL in ms.
+   * @param {string[]} [options.legacyPaths] Legacy JSON files to import once.
+   */
+  constructor(options = {}) {
+    this.blockedIps = [];
+    this.persist = options.persist !== undefined ? Boolean(options.persist) : !isTestEnv();
+    const ttl = options.cacheTtlMs !== undefined
+      ? options.cacheTtlMs
+      : readEnv('ABUSE_BLOCKLIST_CACHE_TTL_MS');
+    this.cacheTtlMs = Number.isFinite(ttl) && ttl >= 0 ? ttl : 10000;
+    this.legacyPaths = options.legacyPaths
+      || [...new Set([resolveLegacyBlocklistPath(), PRE_2210_LEGACY_BLOCKLIST_PATH])];
+
+    this.lastRefreshAt = 0;
+    this.refreshPromise = null;
+    this.legacyImportPromise = null;
+    this.pendingWrites = new Set();
+    this.writeSeq = 0;
+
     this.config = {
       suspiciousThreshold: parseInt(process.env.ABUSE_SUSPICIOUS_THRESHOLD) || 10,
       windowMs: parseInt(process.env.ABUSE_WINDOW_MS) || 3600000, // 1h
@@ -119,9 +183,12 @@ class AbuseDetectionService {
     this.failureTracking = new Set();
     this.suspiciousIPs = new Set();
 
-    this.ensureDbDir();
     this.startCleanup();
-    log.info('ABUSE_DETECTION', 'Service initialized', this.config);
+    log.info('ABUSE_DETECTION', 'Service initialized', {
+      ...this.config,
+      persist: this.persist,
+      cacheTtlMs: this.cacheTtlMs,
+    });
   }
 
   /**
@@ -141,33 +208,188 @@ class AbuseDetectionService {
     }
   }
 
-  ensureDbDir() {
-    const dir = path.dirname(DB_PATH);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
+  // ── Persistence (blocked_ips table) ────────────────────────────────────────
+
+  /** Track an in-flight write so refreshes wait for it. */
+  trackWrite(promise) {
+    this.writeSeq += 1;
+    const tracked = promise
+      .catch((error) => {
+        log.error('ABUSE_DETECTION', 'Failed to persist blocklist change', { error: error.message });
+      })
+      .finally(() => this.pendingWrites.delete(tracked));
+    this.pendingWrites.add(tracked);
+    return tracked;
+  }
+
+  /** Resolve once every in-flight blocklist write has settled. */
+  async flushWrites() {
+    while (this.pendingWrites.size > 0) {
+      await Promise.allSettled([...this.pendingWrites]);
     }
   }
 
-  loadBlocked() {
+  isCacheStale() {
+    return Date.now() - this.lastRefreshAt >= this.cacheTtlMs;
+  }
+
+  /**
+   * Reload active blocks from the database into the in-memory cache when the
+   * cache is older than the TTL (or always, with force). Concurrent callers
+   * share one query. On a database error the cached entries are kept.
+   *
+   * @param {{ force?: boolean }} [opts]
+   * @returns {Promise<object[]>} the cached active blocks
+   */
+  async refreshBlocklist({ force = false } = {}) {
+    if (!this.persist) return this.blockedIps;
+    if (!force && !this.isCacheStale()) return this.blockedIps;
+    if (this.refreshPromise) return this.refreshPromise;
+
+    this.refreshPromise = (async () => {
+      try {
+        await this.importLegacyBlocklist();
+        await this.flushWrites();
+        const seqAtStart = this.writeSeq;
+        const rows = await Database.query(
+          `SELECT id, ip, reason, created_at, expires_at, created_by
+             FROM blocked_ips
+            WHERE expires_at > ?`,
+          [Date.now()]
+        );
+        if (this.writeSeq === seqAtStart) {
+          this.blockedIps = rows.map(rowToBlock);
+          this.lastRefreshAt = Date.now();
+        } else {
+          // A local block/unblock raced the read; keep the local view and
+          // reload on the next call.
+          this.lastRefreshAt = 0;
+        }
+      } catch (error) {
+        log.error('ABUSE_DETECTION', 'Failed to refresh blocklist; serving cached entries', {
+          error: error.message,
+        });
+        // Back off for one TTL so a database outage is not queried per request.
+        this.lastRefreshAt = Date.now();
+      } finally {
+        this.refreshPromise = null;
+      }
+      return this.blockedIps;
+    })();
+    return this.refreshPromise;
+  }
+
+  /**
+   * One-time import of a legacy JSON blocklist into `blocked_ips`. Active
+   * entries are inserted (INSERT OR IGNORE, so concurrent instances do not
+   * duplicate them) and the file is renamed to `<file>.migrated`.
+   * Runs at most once per process.
+   */
+  importLegacyBlocklist() {
+    if (!this.persist) return Promise.resolve(0);
+    if (!this.legacyImportPromise) {
+      this.legacyImportPromise = (async () => {
+        let imported = 0;
+        for (const file of this.legacyPaths) {
+          imported += await this.importLegacyFile(file);
+        }
+        return imported;
+      })();
+    }
+    return this.legacyImportPromise;
+  }
+
+  async importLegacyFile(file) {
+    let raw;
     try {
-      if (fs.existsSync(DB_PATH)) {
-        const data = fs.readFileSync(DB_PATH, 'utf8');
-        return JSON.parse(data);
+      // eslint-disable-next-line security/detect-non-literal-fs-filename
+      raw = await fs.promises.readFile(file, 'utf8');
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        log.error('ABUSE_DETECTION', 'Cannot read legacy blocklist', { file, error: error.message });
+      }
+      return 0;
+    }
+
+    let entries;
+    try {
+      entries = JSON.parse(raw);
+    } catch (error) {
+      log.error('ABUSE_DETECTION', 'Legacy blocklist is not valid JSON; skipped', { file, error: error.message });
+      return 0;
+    }
+    if (!Array.isArray(entries)) entries = [];
+
+    const now = Date.now();
+    let imported = 0;
+    try {
+      for (const entry of entries) {
+        if (!entry || !entry.ip || !(Number(entry.expiresAt) > now)) continue;
+        const blockedAt = Number(entry.blockedAt) || now;
+        await Database.run(
+          `INSERT OR IGNORE INTO blocked_ips (id, ip, reason, created_at, expires_at, created_by)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [
+            entry.id || `legacy:${entry.ip}:${blockedAt}`,
+            entry.ip,
+            entry.reason || null,
+            blockedAt,
+            Number(entry.expiresAt),
+            'legacy-import',
+          ]
+        );
+        imported += 1;
       }
     } catch (error) {
-      log.error('ABUSE_DETECTION', 'Failed to load blocked IPs', error);
+      log.error('ABUSE_DETECTION', 'Failed to import legacy blocklist; will retry on next start', {
+        file,
+        error: error.message,
+      });
+      return imported;
     }
-    return [];
+
+    try {
+      // eslint-disable-next-line security/detect-non-literal-fs-filename
+      await fs.promises.rename(file, `${file}.migrated`);
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        log.warn('ABUSE_DETECTION', 'Imported legacy blocklist but could not rename it', {
+          file,
+          error: error.message,
+        });
+      }
+    }
+    log.info('ABUSE_DETECTION', 'Imported legacy JSON blocklist into blocked_ips', { file, imported });
+    return imported;
   }
 
-  saveBlocked() {
-    try {
-      const activeBlocks = this.blockedIps.filter(b => b.expiresAt > Date.now());
-      fs.writeFileSync(DB_PATH, JSON.stringify(activeBlocks, null, 2));
-      this.blockedIps = activeBlocks; // Update in memory
-    } catch (error) {
-      log.error('ABUSE_DETECTION', 'Failed to save blocked IPs', error);
-    }
+  persistBlock(block) {
+    if (!this.persist) return Promise.resolve();
+    return this.trackWrite(Database.run(
+      `INSERT INTO blocked_ips (id, ip, reason, created_at, expires_at, created_by)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [block.id, block.ip, block.reason || null, block.blockedAt, block.expiresAt, block.createdBy || 'auto']
+    ));
+  }
+
+  /**
+   * Delete every block row for an IP.
+   * @returns {Promise<number>} rows deleted
+   */
+  deleteBlocks(ip) {
+    if (!this.persist) return Promise.resolve(0);
+    let changes = 0;
+    return this.trackWrite(
+      Database.run('DELETE FROM blocked_ips WHERE ip = ?', [ip]).then((result) => {
+        changes = (result && result.changes) || 0;
+      })
+    ).then(() => changes);
+  }
+
+  removeLocal(ip) {
+    const beforeCount = this.blockedIps.length;
+    this.blockedIps = this.blockedIps.filter(b => b.ip !== ip);
+    return this.blockedIps.length < beforeCount;
   }
 
   /**
@@ -228,9 +450,10 @@ class AbuseDetectionService {
   }
 
   /**
-   * Auto-block IP if not already blocked
+   * Auto-block IP if not already blocked. The block applies to this instance
+   * immediately and is written to `blocked_ips` for the other instances.
    */
-  autoBlock(ip, reason) {
+  autoBlock(ip, reason, createdBy = 'auto') {
     const now = Date.now();
     const existing = this.blockedIps.find(b => b.ip === ip && b.expiresAt > now);
     if (existing) return true;
@@ -240,11 +463,12 @@ class AbuseDetectionService {
       ip,
       reason,
       blockedAt: now,
-      expiresAt: now + this.config.blockDurationMs
+      expiresAt: now + this.config.blockDurationMs,
+      createdBy,
     };
 
     this.blockedIps.push(block);
-    this.saveBlocked();
+    this.persistBlock(block);
 
     log.error('ABUSE_DETECTION', 'IP AUTO-BLOCKED', {
       ip,
@@ -259,16 +483,33 @@ class AbuseDetectionService {
   }
 
   /**
-   * Check if IP is currently blocked
+   * Check if IP is currently blocked, using the cached blocklist. Triggers a
+   * background refresh when the cache is stale. Use isBlockedFresh() where the
+   * caller can await.
    */
   isBlocked(ip) {
     if (!ip) return false;
+    if (this.persist && this.isCacheStale()) {
+      this.refreshBlocklist().catch(() => {});
+    }
     const now = Date.now();
     return this.blockedIps.some(b => b.ip === ip && b.expiresAt > now);
   }
 
   /**
-   * Get active blocked IPs for admin
+   * Like isBlocked(), but first reloads the blocklist when the cache is older
+   * than the TTL, so blocks created on other instances apply within the TTL.
+   * @returns {Promise<boolean>}
+   */
+  async isBlockedFresh(ip) {
+    if (!ip) return false;
+    await this.refreshBlocklist();
+    return this.isBlocked(ip);
+  }
+
+  /**
+   * Get active blocked IPs for admin (from the cache; call
+   * refreshBlocklist({ force: true }) first for the shared view).
    */
   getBlocked() {
     const now = Date.now();
@@ -278,17 +519,31 @@ class AbuseDetectionService {
   }
 
   /**
-   * Unblock IP (admin)
+   * Unblock IP (admin), synchronously against the cache. The database delete
+   * runs in the background; use removeBlock() to await it.
    */
   unblock(ip) {
-    const beforeCount = this.blockedIps.length;
-    this.blockedIps = this.blockedIps.filter(b => b.ip !== ip);
-    if (this.blockedIps.length < beforeCount) {
-      this.saveBlocked();
+    const removed = this.removeLocal(ip);
+    this.deleteBlocks(ip);
+    if (removed) {
       log.info('ABUSE_DETECTION', 'IP manually unblocked', { ip });
-      return true;
     }
-    return false;
+    return removed;
+  }
+
+  /**
+   * Unblock IP (admin) on every instance: removes it from the cache and
+   * deletes its rows from `blocked_ips`.
+   * @returns {Promise<boolean>} true if the IP was blocked here or in the DB
+   */
+  async removeBlock(ip) {
+    const removed = this.removeLocal(ip);
+    const deleted = await this.deleteBlocks(ip);
+    const unblocked = removed || deleted > 0;
+    if (unblocked) {
+      log.info('ABUSE_DETECTION', 'IP manually unblocked', { ip });
+    }
+    return unblocked;
   }
 
   sendBlockAlert(ip, reason) {
@@ -297,18 +552,17 @@ class AbuseDetectionService {
   }
 
   /**
-   * Cleanup expired blocks
+   * Drop expired blocks from the in-memory cache. Expired database rows are
+   * deleted by RetentionService.runBlockedIpsRetention().
    */
   cleanup() {
     const now = Date.now();
-    const before = this.blockedIps.length;
     this.blockedIps = this.blockedIps.filter(b => b.expiresAt > now);
-    if (this.blockedIps.length < before) this.saveBlocked();
     log.debug('ABUSE_DETECTION', 'Cleanup complete');
   }
 
   startCleanup() {
-    if (process.env.NODE_ENV !== 'test' && process.env.NODE_ENV !== 'testing') {
+    if (!isTestEnv()) {
       this.cleanupTimer = timerRegistry.createInterval(
         () => this.cleanup(),
         this.config.cleanupInterval,
@@ -331,3 +585,6 @@ const abuseDetectionService = new AbuseDetectionService();
 
 module.exports = abuseDetectionService;
 module.exports.AbuseDetectionService = AbuseDetectionService;
+module.exports.resolveLegacyBlocklistPath = resolveLegacyBlocklistPath;
+module.exports.DEFAULT_LEGACY_BLOCKLIST_PATH = DEFAULT_LEGACY_BLOCKLIST_PATH;
+module.exports.PRE_2210_LEGACY_BLOCKLIST_PATH = PRE_2210_LEGACY_BLOCKLIST_PATH;

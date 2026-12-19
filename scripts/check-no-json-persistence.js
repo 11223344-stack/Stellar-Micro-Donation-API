@@ -7,6 +7,7 @@
  *   - data/donations.json
  *   - data/users.json
  *   - data/wallets.json
+ *   - data/blockedIps.json (abuse-detection blocklist, now in blocked_ips, #2211)
  *   - DB_JSON_PATH / WALLETS_JSON_PATH env var references
  *
  * Run: node scripts/check-no-json-persistence.js
@@ -27,6 +28,7 @@ const BANNED = [
   /data\/donations\.json/,
   /data\/users\.json/,
   /data\/wallets\.json/,
+  /data\/blockedIps\.json/,
   /DB_JSON_PATH/,
   /WALLETS_JSON_PATH/,
 ];

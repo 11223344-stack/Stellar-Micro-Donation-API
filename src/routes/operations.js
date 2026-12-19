@@ -27,15 +27,18 @@ function suspiciousPatterns(req, res) {
   res.json({ success: true, data: suspiciousPatternDetector.getMetrics(), timestamp: new Date().toISOString() });
 }
 
-function listBlockedIps(req, res) {
+const listBlockedIps = asyncHandler(async (req, res) => {
   const abuseDetectionService = require('../services/AbuseDetectionService');
+  // Read the shared blocked_ips table so blocks from every instance are listed.
+  await abuseDetectionService.refreshBlocklist({ force: true });
   res.json({ success: true, data: abuseDetectionService.getBlocked(), timestamp: new Date().toISOString() });
-}
+});
 
-function unblockIp(req, res) {
+const unblockIp = asyncHandler(async (req, res) => {
   const abuseDetectionService = require('../services/AbuseDetectionService');
   const ip = req.params.ip;
-  const unblocked = abuseDetectionService.unblock(ip);
+  // Deletes from blocked_ips, so the unblock applies on every instance.
+  const unblocked = await abuseDetectionService.removeBlock(ip);
   if (unblocked) {
     res.json({ success: true, message: 'IP unblocked', ip, timestamp: new Date().toISOString() });
   } else {
@@ -45,7 +48,7 @@ function unblockIp(req, res) {
       timestamp: new Date().toISOString(),
     });
   }
-}
+});
 
 const auditLogs = asyncHandler(async (req, res, next) => {
   try {

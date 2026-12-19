@@ -11,6 +11,8 @@
  *   RETENTION_IDEMPOTENCY_DAYS  (default: 30)             — delete idempotency keys
  *   RETENTION_TRANSACTION_DAYS  (default: 2555, ~7 years) — anonymise transaction memos/notes
  *
+ * Expired abuse-detection IP blocks (blocked_ips) are always deleted.
+ *
  * Set any period to 0 to disable purging for that data type.
  * Set RETENTION_DRY_RUN=true to log what would be deleted without deleting.
  * Scheduling: defaults to 02:00 UTC daily, override with RETENTION_SCHEDULE_CRON="HH:MM".
@@ -285,6 +287,41 @@ class RetentionService {
   }
 
   /**
+   * Delete expired rows from blocked_ips (abuse-detection blocklist, #2211).
+   * Rows are only useful until expires_at, so there is no retention window to
+   * configure: anything already expired is removed.
+   * @returns {Promise<{purged: number, remaining: number, durationMs: number}>}
+   */
+  async runBlockedIpsRetention() {
+    const start = Date.now();
+    const now = Date.now();
+
+    let purged = 0;
+    if (!this.dryRun) {
+      try {
+        const result = await Database.run('DELETE FROM blocked_ips WHERE expires_at <= ?', [now]);
+        purged = result && result.changes != null ? result.changes : 0;
+      } catch (err) {
+        // Table missing until migration 065 has run; nothing to prune yet.
+        log.warn('RETENTION_SERVICE', 'Skipped blocked_ips retention', { error: err.message });
+        return { purged: 0, remaining: 0, durationMs: Date.now() - start };
+      }
+    } else {
+      const preview = await Database.get(
+        'SELECT COUNT(*) as n FROM blocked_ips WHERE expires_at <= ?', [now]
+      ).catch(() => ({ n: 0 }));
+      purged = preview.n;
+    }
+
+    const remaining = await Database.get('SELECT COUNT(*) as n FROM blocked_ips').catch(() => ({ n: 0 }));
+    const durationMs = Date.now() - start;
+    log.info('RETENTION_SERVICE', this.dryRun ? '[DRY RUN] Would delete expired IP blocks' : 'Deleted expired IP blocks', {
+      dataType: 'blockedIps', purged, remaining: remaining.n, durationMs,
+    });
+    return { purged, remaining: remaining.n, durationMs };
+  }
+
+  /**
    * Run all retention policies. Returns a summary keyed by data type.
    * @returns {Promise<Object>}
    */
@@ -295,6 +332,7 @@ class RetentionService {
     results.auditLogs = await this.runAuditLogRetention();
     results.idempotencyKeys = await this.runIdempotencyRetention();
     results.cancelledSchedules = await this.runCancelledSchedulesRetention();
+    results.blockedIps = await this.runBlockedIpsRetention();
     return results;
   }
 

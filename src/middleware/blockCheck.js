@@ -19,23 +19,32 @@ function blockCheck(req, res, next) {
   // to proceed; a missing IP is not grounds for a hard block.
   const ip = req.ip || 'unknown';
 
-  if (abuseDetectionService.isBlocked(ip)) {
-    log.warn('BLOCK_CHECK', 'Request blocked', { ip, path: req.path, method: req.method });
+  // isBlockedFresh() reloads the shared blocked_ips table when the per-instance
+  // cache is older than ABUSE_BLOCKLIST_CACHE_TTL_MS, so blocks created on
+  // other instances apply here within the TTL (#2211). Lookup failures fail
+  // open: the service already logs them and serves its cached entries.
+  Promise.resolve(abuseDetectionService.isBlockedFresh(ip))
+    .catch(() => abuseDetectionService.isBlocked(ip))
+    .then((blocked) => {
+      if (blocked) {
+        log.warn('BLOCK_CHECK', 'Request blocked', { ip, path: req.path, method: req.method });
 
-    return res.status(403).json({
-      success: false,
-      error: {
-        code: 'BLOCKED_IP',
-        message: 'IP temporarily blocked for abuse prevention',
-        blockedUntil: 'Admin contact required',
-        requestId: req.id
+        return res.status(403).json({
+          success: false,
+          error: {
+            code: 'BLOCKED_IP',
+            message: 'IP temporarily blocked for abuse prevention',
+            blockedUntil: 'Admin contact required',
+            requestId: req.id
+          }
+        });
       }
-    });
-  }
 
-  // Add IP to request for logging
-  req.clientIp = ip;
-  next();
+      // Add IP to request for logging
+      req.clientIp = ip;
+      return next();
+    })
+    .catch(next);
 }
 
 module.exports = blockCheck;

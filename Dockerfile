@@ -15,6 +15,13 @@ RUN npm ci --omit=dev
 # Copy application source
 COPY src ./src
 
+# Generate the machine-readable changelog served by /api/v1/changelog
+# (ENABLE_CHANGELOG_ENDPOINT=true) into src/generated/, so it ships with src/.
+# The generator only needs Node built-ins and CHANGELOG.md, not git (#2212).
+COPY CHANGELOG.md ./CHANGELOG.md
+COPY scripts/generate-changelog.js ./scripts/generate-changelog.js
+RUN node scripts/generate-changelog.js --json
+
 # ── Production stage ──────────────────────────────────────────────────────────
 # Pinned digest ensures reproducible production image across builds
 FROM node:24-alpine@sha256:44fce696f38ba8c987c4db89954051000bbd05ffd8d8659ba15ed4a8602e937f
