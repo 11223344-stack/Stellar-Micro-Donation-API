@@ -34,6 +34,7 @@ const PRICE_SOURCES = {
  * XLM/USDC mid-market price doubles as an XLM/USD rate. Override with
  * XLM_USDC_ASSET ("CODE:ISSUER") to price against a different stablecoin.
  */
+// cache-bound: literal configured issuer list.
 const USDC_ISSUERS = new Map([
   // Issuer addresses are public account IDs, not credentials.
   // eslint-disable-next-line no-secrets/no-secrets

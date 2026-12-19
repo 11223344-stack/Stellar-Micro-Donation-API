@@ -739,19 +739,8 @@ class AuditLogExportService {
           startDate, endDate, action: eventType, limit: 100000
         });
 
-        let content;
-        if (format === EXPORT_FORMAT.CSV) {
-          content = this.convertToCSV(logs);
-        } else {
-          content = this.convertToJSON(logs);
-        }
-
         // Signed download link bound to the export owner (#1950)
         const { url: signedUrl, expiresAt } = this.buildSignedDownloadUrl(jobId, apiKeyId, format);
-
-        // Store content in memory cache keyed by jobId
-        if (!AuditLogExportService._contentCache) AuditLogExportService._contentCache = new Map();
-        AuditLogExportService._contentCache.set(jobId, { content, format });
 
         await Database.run(
           `UPDATE audit_log_exports SET status = ?, record_count = ?, signed_url = ?, signed_url_expires_at = ?, updated_at = ? WHERE export_id = ?`,

@@ -78,6 +78,7 @@ const DEFAULT_MAPPINGS = [
   { tag: 'climate', sdgId: 13 },
 ];
 
+// cache-bound: mapping snapshot from operator-maintained tags, replaced on refresh.
 let _inMemoryMappings = new Map(DEFAULT_MAPPINGS.map(m => [m.tag, m.sdgId]));
 let _mappingCache = null;
 let _mappingCacheExpiry = 0;

@@ -31,7 +31,9 @@ class ApiKeyUsageService {
      * Raw usage records (in-memory cache, source of truth for read methods).
      * @type {Map<string, Array<{timestamp: number, latencyMs: number, statusCode: number, path: string, method: string}>>}
      */
-    this._records = new Map(); // apiKey -> records[]
+    this._records = require('../utils/cache').createBounded({
+      maxSize: 1000, ttlMs: RETENTION_MS, metric: 'api_key_usage',
+    });
 
     // Rehydrate from DB in background; read methods use whatever is in memory.
     this._loadPromise = this._loadFromDatabase().catch(err =>
@@ -45,12 +47,11 @@ class ApiKeyUsageService {
     await Database.ensureInitialized();
     const cutoff = Date.now() - RETENTION_MS;
     const rows = await Database.query(
-      'SELECT api_key, timestamp, latency_ms, status_code, path, method FROM api_key_usage WHERE timestamp >= ?',
+      'SELECT api_key, timestamp, latency_ms, status_code, path, method FROM api_key_usage WHERE timestamp >= ? ORDER BY timestamp ASC',
       [cutoff]
     );
     for (const row of rows) {
-      if (!this._records.has(row.api_key)) this._records.set(row.api_key, []);
-      this._records.get(row.api_key).push({
+      this._appendRecord(row.api_key, {
         timestamp:  row.timestamp,
         latencyMs:  row.latency_ms,
         statusCode: row.status_code,
@@ -102,10 +103,6 @@ class ApiKeyUsageService {
       throw new Error('statusCode must be a number');
     }
 
-    if (!this._records.has(apiKey)) {
-      this._records.set(apiKey, []);
-    }
-
     const rec = {
       timestamp: typeof timestamp === 'number' ? timestamp : Date.now(),
       latencyMs,
@@ -114,7 +111,7 @@ class ApiKeyUsageService {
       method,
     };
 
-    this._records.get(apiKey).push(rec);
+    this._appendRecord(apiKey, rec);
 
     // Persist to DB (fire-and-forget)
     this._persistRecord(apiKey, rec);
@@ -340,6 +337,13 @@ class ApiKeyUsageService {
   }
 
   // ─── Internal helpers ────────────────────────────────────────────────────────
+
+  _appendRecord(apiKey, record) {
+    const records = this._records.get(apiKey) || [];
+    if (records.length >= 1000) records.shift();
+    records.push(record);
+    this._records.set(apiKey, records);
+  }
 
   _assertKey(apiKey) {
     if (!apiKey || typeof apiKey !== 'string' || !apiKey.trim()) {

@@ -92,19 +92,24 @@ function checkRedisClientAvailable() {
   return { ok: false, error: message };
 }
 
+function memoryFallback(reason) {
+  log.warn('RATE_LIMIT', 'Using per-process rate limit counters', { reason });
+  require('../../utils/metrics').rateLimitStoreFallbackTotal.inc({ reason });
+  return new MemoryRateLimitStore();
+}
+
 function createStore() {
-  const storeType = (process.env.RATE_LIMIT_STORE || 'memory').toLowerCase();
+  const storeType = process.env.NODE_ENV === 'production'
+    ? 'redis' : (process.env.RATE_LIMIT_STORE || 'memory').toLowerCase();
 
   if (storeType === 'redis') {
     const redisUrl = process.env.REDIS_URL;
     if (!redisUrl) {
-      log.warn('RATE_LIMIT', 'RATE_LIMIT_STORE=redis but REDIS_URL is not set; using in-memory store');
-      return new MemoryRateLimitStore();
+      return memoryFallback('missing_redis_url');
     }
     const client = createRedisClient(redisUrl);
     if (!client) {
-      log.warn('RATE_LIMIT', 'Redis requested but unavailable; using in-memory store');
-      return new MemoryRateLimitStore();
+      return memoryFallback('redis_client_unavailable');
     }
     log.info('RATE_LIMIT', 'Using Redis rate limit store');
     return new RedisRateLimitStore(client);
@@ -141,9 +146,8 @@ async function initializeRateLimitStore() {
   }
 
   if (!healthy && store instanceof RedisRateLimitStore) {
-    log.warn('RATE_LIMIT', 'Redis rate limit store unhealthy at startup; falling back to in-memory store');
     await store.shutdown();
-    storeInstance = new MemoryRateLimitStore();
+    storeInstance = memoryFallback('redis_unhealthy');
   }
   return storeInstance;
 }

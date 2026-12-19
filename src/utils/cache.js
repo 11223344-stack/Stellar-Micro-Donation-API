@@ -117,3 +117,38 @@ class Cache {
 }
 
 module.exports = Cache;
+
+/** Create an independent LRU with per-entry expiry and an optional size metric. */
+Cache.createBounded = function createBounded({ maxSize, ttlMs, metric }) {
+  if (!Number.isSafeInteger(maxSize) || maxSize < 1) throw new RangeError('Invalid cache capacity');
+  const entries = new Map();
+  const updateSize = () => {
+    if (metric) require('./metrics').boundedCacheSize.set({ cache: metric }, entries.size);
+  };
+  updateSize();
+  const cache = {
+    get size() { return entries.size; },
+    has(key) { return cache.get(key) !== undefined; },
+    get(key) {
+      const entry = entries.get(key);
+      if (!entry) return undefined;
+      entries.delete(key);
+      if (entry.expiresAt <= Date.now()) {
+        updateSize();
+        return undefined;
+      }
+      entries.set(key, entry);
+      return entry.value;
+    },
+    set(key, value, lifetime = ttlMs) {
+      if (!Number.isFinite(lifetime) || lifetime <= 0) return;
+      entries.delete(key);
+      entries.set(key, { value, expiresAt: Date.now() + lifetime });
+      if (entries.size > maxSize) entries.delete(entries.keys().next().value);
+      updateSize();
+    },
+    delete(key) { entries.delete(key); updateSize(); },
+    clear() { entries.clear(); updateSize(); },
+  };
+  return cache;
+};

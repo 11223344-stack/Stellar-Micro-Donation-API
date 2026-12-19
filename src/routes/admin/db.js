@@ -17,6 +17,7 @@ const { createRateLimiter } = require('../../middleware/rateLimiter');
 const asyncHandler = require('../../utils/asyncHandler');
 
 const dbStatsRateLimiter = createRateLimiter({
+  storePrefix: 'adminDbStats',
   windowMs: 60 * 1000,
   max: 10,
   keyGenerator: (req) => req.apiKey?.id || req.ip,

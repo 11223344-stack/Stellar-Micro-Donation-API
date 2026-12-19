@@ -23,12 +23,14 @@
  * @type {Map<string, Set<string>>}
  * path string → set of HTTP methods (uppercase)
  */
+// cache-bound: declared Express route patterns.
 const methodRegistry = new Map();
 
 /**
  * @type {Map<string, number>}
  * "METHOD /path" → number of times that endpoint was registered
  */
+// cache-bound: declared method and route pattern pairs.
 const registrationCounts = new Map();
 
 /**
