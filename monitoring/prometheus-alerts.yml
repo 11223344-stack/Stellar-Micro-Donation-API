@@ -26,6 +26,7 @@
 #   nodejs_heap_size_limit_bytes                               (Gauge, #1967)
 #   stellar_scheduler_lag_seconds                              (Gauge, scrape-time, #1968)
 #   stellar_transaction_sync_lag_seconds                       (Gauge, scrape-time, #1968)
+#   sqlite_integrity_ok                                        (Gauge, #2252)
 #
 # To use:
 # 1. Copy this file to your Prometheus config directory
@@ -523,3 +524,32 @@ groups:
             This will impact request latency.
 
             Runbook: docs/runbooks.md#event-loop-lag
+
+      # ─── SQLite Integrity ────────────────────────────────────────────────────
+      #
+      # sqlite_integrity_ok is set to 1 when the scheduled PRAGMA quick_check
+      # passes and 0 when it reports corruption (or the check itself errors).
+      # It is only emitted by the leader instance that runs the check.
+
+      - alert: SQLiteIntegrityCheckFailed
+        expr: sqlite_integrity_ok == 0
+        for: 10m
+        labels:
+          severity: critical
+          component: database
+          service: stellar-donation-api
+        annotations:
+          summary: "CRITICAL: SQLite integrity check failed"
+          description: |
+            The scheduled PRAGMA quick_check on the SQLite database reported
+            corruption (sqlite_integrity_ok == 0).
+
+            Corruption can spread into new backups, so act quickly.
+
+            IMMEDIATE ACTIONS:
+            1. Stop writes / drain traffic from the affected instance
+            2. Capture a copy of the database file for forensics
+            3. Verify the most recent known-good backup
+            4. Restore from that backup and re-run the integrity check
+
+            Runbook: docs/incident-runbook.md#sqlite-integrity-check-failed

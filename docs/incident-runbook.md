@@ -14,6 +14,7 @@
 - [Scenario 3 — Stuck / Pending Transactions](#scenario-3--stuckpending-transactions)
 - [Scenario 4 — Webhook Delivery Backlog](#scenario-4--webhook-delivery-backlog)
 - [Scenario 5 — API Key / Secret Compromise](#scenario-5--api-key--secret-compromise)
+- [Scenario 6 — SQLite Integrity Check Failure](#scenario-6--sqlite-integrity-check-failure)
 - [Post-Incident Checklist](#post-incident-checklist)
 - [Useful Endpoints & Config Knobs](#useful-endpoints--config-knobs)
 
@@ -356,6 +357,80 @@
 
 ---
 
+## Scenario 6 — SQLite Integrity Check Failure
+
+### Detection signals
+
+- Prometheus alert `SQLiteIntegrityCheckFailed` fires (see `monitoring/prometheus-alerts.yml`).
+- Metric `sqlite_integrity_ok` is `0` (the scheduled daily `PRAGMA quick_check` job failed).
+- Log pattern: `INTEGRITY_CHECK_FAILED` or `SQLITE_CORRUPT` from the scheduled integrity job in `src/jobs/`.
+- Queries fail with `SQLITE_CORRUPT`, `database disk image is malformed`, or `malformed database schema`.
+- `GET /health` returns `"database": { "status": "degraded" }`.
+
+> ⚠️ **Treat this as SEV-1.** Corruption can spread into new backups; stop writes before doing anything else.
+
+### Mitigation steps
+
+1. **Confirm the corruption** against the live database file (read-only checks are safe):
+
+   ```bash
+   sqlite3 "$DB_PATH" "PRAGMA integrity_check;"
+   sqlite3 "$DB_PATH" "PRAGMA foreign_key_check;"
+   ```
+
+   - `integrity_check` returning anything other than `ok` confirms corruption.
+   - `foreign_key_check` lists rows violating referential integrity (useful to scope the damage).
+   - If the DB is in WAL mode, also check the WAL file: `sqlite3 "$DB_PATH" "PRAGMA wal_checkpoint(TRUNCATE);"` (run only after writes are stopped).
+
+2. **Stop writes immediately** to prevent corruption from spreading:
+
+   - Drain traffic / put the service in maintenance mode (or stop the server process).
+   - Disable the scheduler and any background jobs that write to the DB.
+   - Do **not** run `VACUUM` or other write operations on a corrupt database.
+
+3. **Identify the last known-good backup.** List available backups and pick the most recent one created *before* the corruption was first observed:
+
+   ```bash
+   GET /admin/backups
+   ```
+
+   Verify the candidate backup is itself intact before restoring:
+
+   ```bash
+   sqlite3 /path/to/backup.sqlite "PRAGMA integrity_check;"
+   ```
+
+   If the latest backup also fails `integrity_check`, step back to the previous one.
+
+4. **Restore via the backup endpoints** (see [Backup & Restore docs](backup-restore.md)):
+
+   ```bash
+   POST /admin/backups/restore/<backupId>/confirm   # returns confirmationToken
+   POST /admin/backups/restore/<backupId>           # body: {"confirmationToken": "..."}
+   ```
+
+   Keep the corrupt database file aside (copy, don't delete) for post-mortem analysis.
+
+5. **Re-verify the restored database:**
+
+   ```bash
+   sqlite3 "$DB_PATH" "PRAGMA integrity_check;"
+   sqlite3 "$DB_PATH" "PRAGMA foreign_key_check;"
+   ```
+
+   Both must return clean results before resuming traffic.
+
+6. **Resume service and confirm the metric recovers.** Re-enable traffic and the scheduler, then check that `sqlite_integrity_ok` returns to `1` after the next scheduled run (or trigger the admin integrity job in `routes/admin/db.js`).
+
+### Rollback / recovery
+
+- Confirm `sqlite_integrity_ok == 1` and the `SQLiteIntegrityCheckFailed` alert has resolved.
+- Confirm `GET /health` returns `"database": "ok"`.
+- Reconcile any donations/transactions written between the backup timestamp and the outage (see Scenario 3).
+- Investigate the root cause (disk errors, unsupported network filesystem, abrupt shutdowns) and file a follow-up ticket.
+
+---
+
 ## Post-Incident Checklist
 
 Fill this in after every SEV-1 or SEV-2 incident:
@@ -389,6 +464,9 @@ Fill this in after every SEV-1 or SEV-2 incident:
 | Revoke API key | `DELETE /admin/api-keys/:id` |
 | List pending donations | `GET /donations?status=pending` |
 | Update donation status | `PATCH /donations/:id/status` |
+| List backups | `GET /admin/backups` |
+| Restore from backup | `POST /admin/backups/restore/<backupId>` |
+| DB integrity metric | `sqlite_integrity_ok` (alert: `SQLiteIntegrityCheckFailed`) |
 | Database pool size | `DB_POOL_SIZE` (default `5`) |
 | DB acquire timeout | `DB_ACQUIRE_TIMEOUT` (default `10000` ms) |
 | Mock Stellar mode | `MOCK_STELLAR=true` |
