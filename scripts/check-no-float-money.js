@@ -39,10 +39,10 @@ const STRICT = process.argv.includes('--strict');
 const KNOWN_FLOAT_MONEY = new Map([
   ['src/routes/transactions/core.js::amountMin', 1],
   ['src/routes/transactions/core.js::amountMax', 1],
-  ['src/services/DonationService.js::donation', 1],
-  ['src/services/DonationService.js::amount', 4],
-  ['src/services/DonationService.js::minAmount', 1],
-  ['src/services/DonationService.js::maxAmount', 1],
+  // DonationService.js was split into src/services/donation/ (#2202).
+  ['src/services/donation/verification.js::donation', 1],
+  ['src/services/donation/query.js::minAmount', 1],
+  ['src/services/donation/query.js::maxAmount', 1],
   ['src/services/LiquidityPoolService.js::maxAmountA', 2],
   ['src/services/LiquidityPoolService.js::maxAmountB', 2],
   ['src/services/LiquidityPoolService.js::minPrice', 1],
