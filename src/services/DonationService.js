@@ -1711,9 +1711,10 @@ class DonationService {
     
     const updateResult = await Database.run(
       `UPDATE campaigns 
-       SET current_amount = current_amount + ? 
+       SET current_amount = current_amount + ?,
+           current_amount_stroops = current_amount_stroops + ?
        WHERE id = ? AND status = 'active'`,
-      [amount, campaignId]
+      [fromStroops(toStroops(amount)), toStroops(amount), campaignId]
     );
 
     if (!updateResult || updateResult.changes === 0) {
