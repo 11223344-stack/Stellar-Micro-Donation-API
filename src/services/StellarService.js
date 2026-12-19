@@ -11,6 +11,7 @@ const log = require('../utils/log');
 const { withTimeout, TIMEOUT_DEFAULTS, TimeoutError } = require('../utils/timeoutHandler');
 const { runWithAbortController, getCurrentAbortSignal } = require('../utils/abortContext');
 const { CircuitBreaker } = require('../utils/circuitBreaker');
+const { traceHorizonRequest, withSpan } = require('../utils/tracing');
 const HorizonPool = require('./HorizonPool');
 const {
   isSameAsset,
@@ -241,12 +242,25 @@ class StellarService extends StellarServiceInterface {
 
   async _submitTransactionWithNetworkSafety(builtTx) {
     const txHash = builtTx.hash().toString('hex');
+    const spanAttributes = {
+      'stellar.transaction.hash': txHash,
+      'stellar.operation': 'submit_transaction',
+      'stellar.network': this.network,
+    };
 
     try {
-      const result = await withTimeout(
-        this.server.submitTransaction(builtTx),
-        this.timeouts.submit,
-        'submitTransaction'
+      const result = await withSpan(
+        'stellar.submit_transaction',
+        spanAttributes,
+        () => traceHorizonRequest(
+          'submitTransaction',
+          () => withTimeout(
+            this.server.submitTransaction(builtTx),
+            this.timeouts.submit,
+            'submitTransaction'
+          ),
+          { 'stellar.transaction.hash': txHash, 'stellar.network': this.network }
+        )
       );
       return {
         hash: result.hash,
@@ -255,9 +269,21 @@ class StellarService extends StellarServiceInterface {
     } catch (error) {
       if (this._isTransientNetworkError(error)) {
         try {
-          const existingTx = await this._executeWithRetry(
-            () => this.server.transaction(txHash).call(),
-            'verify_tx_submission'
+          const existingTx = await withSpan(
+            'stellar.verify_transaction',
+            {
+              'stellar.transaction.hash': txHash,
+              'stellar.operation': 'verify_tx_submission',
+              'stellar.network': this.network,
+            },
+            () => traceHorizonRequest(
+              'verify_tx_submission',
+              () => this._executeWithRetry(
+                () => this.server.transaction(txHash).call(),
+                'verify_tx_submission'
+              ),
+              { 'stellar.transaction.hash': txHash, 'stellar.network': this.network }
+            )
           );
 
           if (existingTx && existingTx.hash === txHash) {

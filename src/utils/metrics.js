@@ -11,6 +11,59 @@
  * - nodejs_* / process_* default metrics (via prom-client collectDefaultMetrics)
  *
  * Security: no PII or sensitive values are used as label values.
+ *
+ * ─── Label cardinality policy (#2276) ────────────────────────────────────────
+ * Labels MUST be bounded: only fixed enums, booleans, small numeric buckets or
+ * route templates are allowed. Never use unbounded identifiers (webhookId,
+ * apiKeyId, wallet address, transaction hash, raw request path, file paths with
+ * params, free-form error messages) as label values. See
+ * docs/observability-implementation.md for the full policy.
+ *
+ * Metric inventory and allowed label values:
+ * - webhook_email_notifications_total            [result: sent|failed|skipped]
+ * - nodejs_heap_size_limit_bytes                 (no labels)
+ * - stellar_scheduler_lag_seconds                (no labels)
+ * - stellar_transaction_sync_lag_seconds         (no labels)
+ * - http_request_duration_seconds                [method: GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS,
+ *                                                  route: route template e.g. /api/v1/donations/:id,
+ *                                                  status_code: 200|201|400|401|403|404|409|429|500|503]
+ * - stellar_donations_total                      [status: sent|failed|pending]
+ * - stellar_recurring_donations_due_total        (no labels)
+ * - stellar_recurring_donations_executed_total   [status: success|failure]
+ * - stellar_recurring_donations_execution_duration_seconds (no labels)
+ * - stellar_recurring_donations_suspended_total  (no labels)
+ * - stellar_recurring_donations_active_count     (no labels)
+ * - recurring_donations_skipped_total            [reason: in_progress|network_degraded|scheduler_paused]
+ * - horizon_pool_size                            (no labels)
+ * - horizon_pool_healthy_count                   (no labels)
+ * - horizon_pool_unhealthy_count                 (no labels)
+ * - horizon_pool_cooldown_events_total           (no labels)
+ * - horizon_pool_recovery_events_total           (no labels)
+ * - horizon_pool_acquire_duration_seconds        (no labels)
+ * - sqlite_writer_queue_depth                    (no labels)
+ * - sqlite_writer_wait_seconds                   (no labels)
+ * - stellar_memo_collisions_total                [attempt: 1|2|3, outcome: retry|failed|resolved]
+ * - leaderboard_cache_lookups_total              [result: hit|miss]
+ * - leaderboard_compute_duration_seconds         (no labels)
+ * - process_unhandled_rejections_total           (no labels)
+ * - legacy_path_requests_total                   [path: route template, api_key: 'anonymous'|'authenticated']
+ * - best_effort_failures_total                   [site: static call-site identifier]
+ * - request_timeouts_total                       [route: route template, timeout_ms: configured budget]
+ * - legacy_api_key_usage_total                   (no labels — per-key ids removed)
+ * - auth_validation_errors_total                 [reason: db_error|timeout|pool_exhausted|unknown]
+ * - auth_failures_total                          [reason: missing_key|invalid_key]
+ * - scheduler_lock_acquisitions_total            [status: acquired|contested|failed]
+ * - scheduler_lock_releases_total                (no labels)
+ * - stream_connections_active                    [transport: sse|ws_balances|ws_graphql]
+ * - stream_connections_rejected_total            [transport: sse|ws_balances|ws_graphql]
+ * - stellar_mode                                 [mode: mock|testnet|public]
+ * - db_errors_total                              [sqlite_code: SQLITE_*|UNKNOWN, category: enum,
+ *                                                  operation: SELECT|INSERT|UPDATE|DELETE|OTHER]
+ * - rate_limit_store_fallback_total              [reason: enum]
+ * - bounded_cache_entries                        [cache: static cache name]
+ * - api_key_cache_lookups_total                  [result: hit|miss]
+ * - sqlite_integrity_ok                          (no labels)
+ * - sqlite_integrity_check_last_run_timestamp_seconds (no labels)
  */
 
 const client = require('prom-client');
@@ -323,8 +376,8 @@ function recordHorizonPoolRecoveryEvent() {
 
 /**
  * Express middleware that records request duration for every response.
- * Normalises dynamic path segments (e.g. /donations/123 → /donations/:id)
- * to keep cardinality bounded.
+ * Uses the matched Express route template when available and otherwise
+ * normalises the path so identifiers never become label values.
  *
  * @param {import('express').Request} req
  * @param {import('express').Response} res
@@ -333,20 +386,46 @@ function recordHorizonPoolRecoveryEvent() {
 function metricsMiddleware(req, res, next) {
   const end = httpRequestDuration.startTimer();
   res.on('finish', () => {
-    const route = normaliseRoute(req.route?.path || req.path);
+    const route = resolveRouteTemplate(req);
     end({ method: req.method, route, status_code: res.statusCode });
   });
   next();
 }
 
 /**
- * Normalises a URL path by replacing numeric segments with ':id'.
- * Prevents high-cardinality label explosion from per-resource paths.
+ * Resolves a bounded route template for a request. Prefers the matched
+ * Express route (including any mount path) and falls back to a normalised
+ * path — never the raw request path.
+ * @param {import('express').Request} req
+ * @returns {string}
+ */
+function resolveRouteTemplate(req) {
+  if (req.route && req.route.path) {
+    const base = req.baseUrl || '';
+    const routePath = req.route.path === '/' ? '' : req.route.path;
+    return normaliseRoute(`${base}${routePath}` || '/');
+  }
+  return normaliseRoute(req.path || '/');
+}
+
+const UUID_SEGMENT = /\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?=\/|$)/gi;
+const HEX_SEGMENT = /\/[0-9a-f]{16,}(?=\/|$)/gi;
+const NUMERIC_SEGMENT = /\/\d+(?=\/|$)/g;
+
+/**
+ * Normalises a URL path into a bounded route template by replacing UUIDs,
+ * long hex hashes (e.g. Stellar transaction hashes) and numeric segments with
+ * ':id'. Prevents high-cardinality label explosion from per-resource paths.
  * @param {string} path
  * @returns {string}
  */
 function normaliseRoute(path) {
-  return path.replace(/\/\d+/g, '/:id');
+  const raw = String(path || '/');
+  const withoutQuery = raw.split('?')[0].split('#')[0] || '/';
+  return withoutQuery
+    .replace(UUID_SEGMENT, '/:id')
+    .replace(HEX_SEGMENT, '/:id')
+    .replace(NUMERIC_SEGMENT, '/:id');
 }
 
 /**
@@ -458,14 +537,16 @@ const legacyPathRequestsTotal = new client.Counter({
 
 /**
  * Records a request to a legacy unversioned path.
+ * The `api_key` label is a bounded enum ('anonymous' | 'authenticated'); the
+ * per-key identifier is deliberately not used as a label (#2276).
  * @param {string} path Normalised legacy path
- * @param {string} [apiKeyId] API key id, or 'anonymous' when unauthenticated
+ * @param {string} [apiKeyId] API key id, or falsy when unauthenticated
  */
 function recordLegacyPathRequest(path, apiKeyId) {
   try {
     legacyPathRequestsTotal.inc({
       path: normaliseRoute(path || 'unknown'),
-      api_key: apiKeyId || 'anonymous',
+      api_key: apiKeyId ? 'authenticated' : 'anonymous',
     });
   } catch (_) {
     // Metrics must never break the request path; this failure is intentionally ignored.
@@ -510,7 +591,7 @@ const requestTimeoutsTotal = new client.Counter({
 
 /**
  * Records a request aborted by the timeout middleware.
- * @param {string} path Request path (normalised before labelling)
+ * @param {string} path Request path (normalised to a route template before labelling)
  * @param {number} timeoutMs Timeout budget that was exceeded
  */
 function recordRequestTimeout(path, timeoutMs) {
@@ -525,24 +606,40 @@ function recordRequestTimeout(path, timeoutMs) {
 }
 
 /**
+ * Returns the current number of series per metric in the registry.
+ * Used by tests to assert cardinality bounds (#2276).
+ * @returns {Promise<Record<string, number>>}
+ */
+async function getMetricSeriesCounts() {
+  const metrics = await registry.getMetricsAsJSON();
+  const counts = {};
+  for (const metric of metrics) {
+    const values = metric.values || [];
+    counts[metric.name] = values.length;
+  }
+  return counts;
+}
+
+/**
  * Counter: requests authenticated with a legacy environment-based API key.
- * Labels: key_id_hash — non-reversible hash of the legacy key (never the raw key)
+ * No labels: a per-key identifier would grow without bound (#2276).
  * @type {client.Counter}
  */
 const legacyApiKeyUsageTotal = new client.Counter({
   name: 'legacy_api_key_usage_total',
   help: 'Total requests authenticated with a legacy environment-based API key',
-  labelNames: ['key_id_hash'],
   registers: [registry],
 });
 
 /**
  * Records one authenticated request made with a legacy key.
- * @param {string} keyIdHash Hashed legacy key identifier
+ * The key identifier argument is accepted for backwards compatibility but is
+ * intentionally not used as a label.
+ * @param {string} [_keyIdHash] Ignored (unbounded identifier)
  */
-function recordLegacyKeyUsage(keyIdHash) {
+function recordLegacyKeyUsage(_keyIdHash) {
   try {
-    legacyApiKeyUsageTotal.inc({ key_id_hash: keyIdHash || 'unknown' });
+    legacyApiKeyUsageTotal.inc();
   } catch (_) { /* best-effort */ }
 }
 
@@ -768,6 +865,8 @@ module.exports = {
   stellarDonationsTotal,
   metricsMiddleware,
   normaliseRoute,
+  resolveRouteTemplate,
+  getMetricSeriesCounts,
   recordDonation,
   // Memo collision metrics
   memoCollisionsTotal,

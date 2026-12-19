@@ -358,6 +358,185 @@ overrides: [
    - Reduce trace volume under load
    - Sample error traces at 100%
 
+## Prometheus Label Cardinality Policy
+
+Prometheus stores one time series per unique combination of metric name and label values. Every series is held in memory by both the API process (prom-client keeps a registry entry for each series) and the Prometheus server. Unbounded label values therefore cause memory growth and slow queries, and can take down monitoring.
+
+### Allowed label values
+
+Only the following bounded label values may be used. Anything not on this list must not be attached as a label.
+
+| Label | Allowed values |
+| --- | --- |
+| `method` | HTTP verb (`GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, `HEAD`) |
+| `route` | Express route template, e.g. `/api/v1/donations/:id` (never the raw request path) |
+| `status` / `status_code` | Numeric HTTP status code, or a class bucket (`2xx`, `4xx`, `5xx`) |
+| `operation` | Fixed operation name from a small enum, e.g. `submit_transaction`, `verify_transaction`, `send_webhook`, `send_email` |
+| `network` | Stellar network name (`testnet`, `public`, `futurenet`) |
+| `event` | Fixed webhook event name from the supported event enum |
+| `result` | `success`, `failure`, `timeout`, `retry` |
+| `error_type` | Fixed error class/code enum, never the error message |
+| `job` | Fixed background job name |
+| `table` | Fixed database table name |
+
+### Forbidden label values
+
+The following must **never** be used as label values:
+
+- Identifiers: `webhookId`, `donationId`, `walletId`, `userId`, `apiKeyId`, `requestId`, `correlationId`, `traceId`, `operationId`
+- Addresses: Stellar public keys / wallet addresses, email addresses, IP addresses
+- Hashes and secrets: transaction hashes, memo hashes, API keys, tokens
+- Raw paths and URLs: `/api/v1/donations/abc123`, full webhook target URLs, query strings
+- Free-form text: error messages, stack traces, user-supplied names
+
+These values belong in logs and trace span attributes (which are sampled and not indexed as series), not in metric labels.
+
+### Route-template rule
+
+HTTP metrics must use the matched route template rather than the raw request path. Use `req.route?.path` (combined with `req.baseUrl`) or the `route` value set by `src/middleware/requestId.js`, falling back to `unmatched` when no route matched. For example, a request to `/api/v1/donations/8f3c...` must be recorded with `route="/api/v1/donations/:id"`, so all donations share a single series.
+
+### Metric inventory
+
+Every metric defined in `src/utils/metrics.js` is listed below with its labels. Any new metric must be added to this table and must only use labels from the allowed list above.
+
+| Metric | Type | Labels |
+| --- | --- | --- |
+| `http_requests_total` | Counter | `method`, `route`, `status_code` |
+| `http_request_duration_seconds` | Histogram | `method`, `route`, `status_code` |
+| `http_requests_in_flight` | Gauge | `method`, `route` |
+| `donations_total` | Counter | `network`, `result` |
+| `donation_amount_total` | Counter | `network` |
+| `stellar_operations_total` | Counter | `operation`, `network`, `result` |
+| `stellar_operation_duration_seconds` | Histogram | `operation`, `network` |
+| `webhook_deliveries_total` | Counter | `event`, `result` |
+| `webhook_delivery_duration_seconds` | Histogram | `event` |
+| `email_sends_total` | Counter | `result` |
+| `db_query_duration_seconds` | Histogram | `operation`, `table` |
+| `background_jobs_total` | Counter | `job`, `result` |
+
+### Cardinality guard test
+
+`tests/metrics/cardinality.test.js` drives a load-test fixture that exercises the HTTP routes, donation flow, webhook deliveries and background jobs with many distinct ids, addresses and hashes, then asserts that no metric in the prom-client registry has more than `MAX_SERIES_PER_METRIC` (default 200) series. The test fails if a new label with unbounded values is introduced, so it acts as the enforcement mechanism for this policy.
+
+---
+
+## Enabling Distributed Tracing
+
+Tracing is optional. When the OpenTelemetry packages are not installed or `OTEL_ENABLED` is not `true`, `src/utils/tracing.js` falls back to the in-memory trace store and no spans are exported.
+
+### Environment variables
+
+```bash
+OTEL_ENABLED=true                                   # Master switch; must be "true" to export spans
+OTEL_SERVICE_NAME=stellar-donation-api              # service.name resource attribute
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318   # OTLP/HTTP collector endpoint (base URL)
+OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer token123"  # Optional auth headers for the collector
+```
+
+`OTEL_EXPORTER_OTLP_ENDPOINT` is the base URL of the collector; the OTLP/HTTP exporter appends `/v1/traces`. For a gRPC collector use port `4317` and the gRPC exporter. `OTEL_EXPORTER_OTLP_HEADERS` is a comma-separated list of `key=value` pairs sent on every export request.
+
+### What is instrumented
+
+- **HTTP server**: the request middleware creates a root span per request and links it to the correlation context (`correlationId`, `traceId`, `operationId`).
+- **Horizon / Stellar SDK**: HTTP auto-instrumentation is enabled for the HTTP client used by the Stellar SDK, so every Horizon request produces an outbound client span. In addition, `StellarService` wraps submission and verification in manual spans (`stellar.submitTransaction`, `stellar.verifyTransaction`) with a `transaction.hash` attribute so a slow donation shows the time spent waiting on Horizon rather than in application code.
+- **Webhooks**: `WebhookService` wraps each delivery in a `webhook.delivery` span and sends the W3C `traceparent` header (alongside `X-Correlation-ID`, `X-Trace-ID`, `X-Operation-ID`) so receivers can continue the trace.
+- **Email / SMTP**: SMTP sends are wrapped in a `email.send` span with `operation` and `result` attributes; the SMTP client is covered by the same HTTP/net auto-instrumentation where applicable.
+- **Database**: queries are wrapped with `traceDbQuery()` producing `db.<operation>` child spans.
+
+### Example collector configuration
+
+Local development (all-in-one collector writing to the debug exporter and Jaeger):
+
+```yaml
+# otel-collector.yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+      grpc:
+        endpoint: 0.0.0.0:4317
+
+processors:
+  batch:
+    timeout: 5s
+    send_batch_size: 512
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+  # Drop high-cardinality / noisy attributes before export
+  attributes:
+    actions:
+      - key: http.target
+        action: delete
+      - key: url.full
+        action: delete
+
+exporters:
+  debug:
+    verbosity: detailed
+  otlp/jaeger:
+    endpoint: jaeger:4317
+    tls:
+      insecure: true
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch, attributes]
+      exporters: [debug, otlp/jaeger]
+```
+
+Production (tail sampling plus a managed backend):
+
+```yaml
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+      grpc:
+        endpoint: 0.0.0.0:4317
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 1024
+  batch:
+    timeout: 10s
+    send_batch_size: 2048
+  tail_sampling:
+    decision_wait: 10s
+    policies:
+      - name: errors
+        type: status_code
+        status_code: { status_codes: [ERROR] }
+      - name: slow
+        type: latency
+        latency: { threshold_ms: 1000 }
+      - name: baseline
+        type: probabilistic
+        probabilistic: { sampling_percentage: 10 }
+
+exporters:
+  otlphttp:
+    endpoint: https://otlp.example.com
+    headers:
+      Authorization: "Bearer ${env:OTEL_BACKEND_TOKEN}"
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, tail_sampling, batch]
+      exporters: [otlphttp]
+```
+
+Point the API at the collector with `OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318` and set `OTEL_EXPORTER_OTLP_HEADERS` when the collector or backend requires authentication.
+
+---
+
 ## Related Issues
 
 - #1211: Split MockStellarService capability modules

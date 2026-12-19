@@ -18,6 +18,7 @@ const { URL } = require('url');
 const log = require('../utils/log');
 const EncryptionService = require('./EncryptionService');
 const { assertSafeOutboundUrl } = require('../utils/ssrf');
+const { injectTraceHeaders, traceWebhookDelivery } = require('../utils/tracing');
 
 const MAX_RETRIES = 3;
 const MAX_CONSECUTIVE_FAILURES = 5;
@@ -588,36 +589,41 @@ class WebhookService {
 
     // Get correlation headers to propagate to webhook
     const correlationHeaders = generateCorrelationHeaders();
+    const traceHeaders = injectTraceHeaders({});
 
-    return new Promise((resolve) => {
-      const transport = parsedUrl.protocol === 'https:' ? https : http;
-      const options = {
-        hostname: parsedUrl.hostname,
-        port: parsedUrl.port || (parsedUrl.protocol === 'https:' ? 443 : 80),
-        path: parsedUrl.pathname + parsedUrl.search,
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Content-Length': Buffer.byteLength(body),
-          'User-Agent': 'Stella-Donation-API/1.0',
-          'X-Stella-Event': 'recurring_donation.persistent_failure',
-          'X-Signature-Timestamp': timestamp,
-          ...correlationHeaders,
-        },
-        timeout: 10000,
-      };
+    return traceWebhookDelivery(
+      { url: webhookUrl, event: 'recurring_donation.persistent_failure' },
+      () => new Promise((resolve) => {
+        const transport = parsedUrl.protocol === 'https:' ? https : http;
+        const options = {
+          hostname: parsedUrl.hostname,
+          port: parsedUrl.port || (parsedUrl.protocol === 'https:' ? 443 : 80),
+          path: parsedUrl.pathname + parsedUrl.search,
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(body),
+            'User-Agent': 'Stella-Donation-API/1.0',
+            'X-Stella-Event': 'recurring_donation.persistent_failure',
+            'X-Signature-Timestamp': timestamp,
+            ...correlationHeaders,
+            ...traceHeaders,
+          },
+          timeout: 10000,
+        };
 
-      const req = transport.request(options, (res) => {
-        res.resume();
-        const delivered = res.statusCode >= 200 && res.statusCode < 300;
-        resolve({ delivered, statusCode: res.statusCode });
-      });
+        const req = transport.request(options, (res) => {
+          res.resume();
+          const delivered = res.statusCode >= 200 && res.statusCode < 300;
+          resolve({ delivered, statusCode: res.statusCode });
+        });
 
-      req.on('timeout', () => { req.destroy(); resolve({ delivered: false, error: 'Request timed out' }); });
-      req.on('error', (err) => { resolve({ delivered: false, error: err.message }); });
-      req.write(body);
-      req.end();
-    });
+        req.on('timeout', () => { req.destroy(); resolve({ delivered: false, error: 'Request timed out' }); });
+        req.on('error', (err) => { resolve({ delivered: false, error: err.message }); });
+        req.write(body);
+        req.end();
+      })
+    );
   }
 
   /**
@@ -684,7 +690,10 @@ class WebhookService {
     const signature = WebhookService._sign(body, plaintextSecret, timestamp);
 
     try {
-      const result = await WebhookService._httpPost(webhook.url, body, signature, correlationHeaders, !!webhook.tls_skip_verify, webhook.id, timestamp);
+      const result = await traceWebhookDelivery(
+        { url: webhook.url, event, webhookId: webhook.id, attempt },
+        () => WebhookService._httpPost(webhook.url, body, signature, correlationHeaders, !!webhook.tls_skip_verify, webhook.id, timestamp)
+      );
 
       // A non-2xx response is a delivery failure: it must drive the retry /
       // dead-letter path rather than being recorded as success.
@@ -786,6 +795,7 @@ class WebhookService {
       await assertSafeOutboundUrl(url);
       const parsed = new URL(url);
       const lib = parsed.protocol === 'https:' ? https : http;
+      const traceHeaders = injectTraceHeaders({});
       const options = {
         hostname: parsed.hostname,
         port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
@@ -800,6 +810,7 @@ class WebhookService {
           'X-Webhook-Signature': `sha256=${signature}`,
           'X-Webhook-Timestamp': timestamp,
           ...correlationHeaders,
+          ...traceHeaders,
         },
         rejectUnauthorized: !tlsSkipVerify,
         timeout: 10000,

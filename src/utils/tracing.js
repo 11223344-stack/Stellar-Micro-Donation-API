@@ -95,6 +95,18 @@ function _loadSdk(options = {}) {
       instrumentations: [
         getNodeAutoInstrumentations({
           '@opentelemetry/instrumentation-fs': { enabled: false },
+          // Ensure outbound HTTP clients (including the Stellar SDK's axios/http
+          // client) are instrumented so Horizon calls appear in traces.
+          '@opentelemetry/instrumentation-http': {
+            enabled: true,
+            ignoreIncomingRequestHook: (req) => {
+              const url = req && req.url ? String(req.url) : '';
+              return url.startsWith('/health') || url.startsWith('/metrics');
+            },
+            ignoreOutgoingRequestHook: () => false,
+          },
+          '@opentelemetry/instrumentation-https': { enabled: true },
+          '@opentelemetry/instrumentation-axios': { enabled: true },
         }),
       ],
     });
@@ -456,6 +468,24 @@ function injectTraceHeaders(headers) {
 }
 
 /**
+ * Inject W3C traceparent/tracestate into an arbitrary outbound request headers
+ * object. Unlike `injectTraceHeaders`, this does not mutate the input and
+ * tolerates missing propagation support.
+ *
+ * @param {Object} [headers={}] - Existing outbound request headers
+ * @returns {Object} A new headers object with trace context injected
+ */
+function injectOutboundTraceHeaders(headers = {}) {
+  const out = { ...headers };
+  try {
+    api.propagation.inject(api.context.active(), out);
+  } catch (_err) {
+    // Propagation not available — return headers unchanged
+  }
+  return out;
+}
+
+/**
  * Extract trace context from inbound headers and return an active context.
  *
  * @param {Object} headers - Inbound request headers
@@ -677,17 +707,34 @@ async function traceHorizonRequest(operation, url, attributes, fn) {
     // Not a valid URL — use the default
   }
 
+  // Normalise transaction hash attribute (accepts transactionHash / txHash / hash)
+  const txHash =
+    attributes.transactionHash ||
+    attributes.txHash ||
+    attributes.hash ||
+    null;
+
+  const spanAttributes = {
+    'http.method': 'GET',
+    'http.url': url,
+    'stellar.operation': operation,
+    'peer.service': peerHostname,
+    'span.kind': 'client',
+    ...attributes,
+  };
+
+  if (txHash) {
+    spanAttributes['stellar.transaction.hash'] = txHash;
+  }
+
   return withSpan(
     `horizon.${operation}`,
-    {
-      'http.method': 'GET',
-      'http.url': url,
-      'stellar.operation': operation,
-      'peer.service': peerHostname,
-      'span.kind': 'client',
-      ...attributes,
-    },
+    spanAttributes,
     async (span) => {
+      if (txHash) {
+        span.setAttribute('stellar.transaction.hash', txHash);
+      }
+
       // Provide a convenience helper so the caller can get headers
       // that carry the current span's trace context.
       const injectHeaders = (existingHeaders = {}) =>
@@ -697,6 +744,12 @@ async function traceHorizonRequest(operation, url, attributes, fn) {
         const result = await fn({ span, injectHeaders });
         if (result && result.status) {
           span.setAttribute('http.status_code', result.status);
+        }
+        // Capture transaction hash from the result when not known up front.
+        const resultHash =
+          result && (result.hash || result.transactionHash || result.txHash);
+        if (resultHash && !txHash) {
+          span.setAttribute('stellar.transaction.hash', resultHash);
         }
         return result;
       } catch (err) {
@@ -800,6 +853,7 @@ module.exports = {
 
   // Propagation
   injectTraceHeaders,
+  injectOutboundTraceHeaders,
   extractTraceContext,
   getCurrentTraceparent,
   getActiveSpanContext,
