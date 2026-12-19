@@ -88,6 +88,8 @@ jobs:
       # ADR-004: no float arithmetic on money. Fails on findings beyond the
       # KNOWN_FLOAT_MONEY baseline in the script.
       - run: npm run check:no-float-money
+      # #2201: no src/ file over 600 lines unless baselined; baselined files may not grow.
+      - run: npm run check:file-size
       # #2045: every package required from src/ must be declared in package.json.
       - run: npm run check:declared-deps
       # docs/test-naming-convention.md: no new issue-numbered test files.
