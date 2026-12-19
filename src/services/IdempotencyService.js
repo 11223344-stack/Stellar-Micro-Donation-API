@@ -356,6 +356,17 @@ class IdempotencyService {
   }
 
   /**
+   * Ensure the expiry index exists so cleanupExpired() can use it.
+   * @returns {Promise<void>}
+   */
+  async ensureExpiryIndex() {
+    await Database.run(
+      `CREATE INDEX IF NOT EXISTS idx_idempotency_keys_expiresAt
+       ON idempotency_keys (expiresAt)`
+    );
+  }
+
+  /**
    * Purge any expired rows, including pending reservations that never completed,
    * so no cached response outlives the TTL window.
    * @returns {Promise<number>} Number of records deleted

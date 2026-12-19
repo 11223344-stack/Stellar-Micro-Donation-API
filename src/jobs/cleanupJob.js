@@ -6,6 +6,8 @@
  */
 const AuditLogService = require('../services/AuditLogService');
 const DonationExportService = require('../services/DonationExportService');
+const IdempotencyService = require('../services/IdempotencyService');
+const metrics = require('../utils/metrics');
 const log = require('../utils/log');
 const leaderElection = require('../utils/leaderElection');
 
@@ -40,7 +42,18 @@ async function runCleanup() {
       log.error('CLEANUP_JOB', 'Failed to clean up donation exports', { error: err.message });
     }
 
-    // 3. Log the cleanup for audit purposes
+    // 3. Clean up expired idempotency keys (Issue #2231)
+    try {
+      const deletedIdempotencyKeys = await IdempotencyService.cleanupExpired();
+      log.info('CLEANUP_JOB', 'Cleaned up expired idempotency keys', { deleted: deletedIdempotencyKeys });
+      if (metrics && typeof metrics.increment === 'function') {
+        metrics.increment('idempotency_keys_cleaned_total', deletedIdempotencyKeys || 0);
+      }
+    } catch (err) {
+      log.error('CLEANUP_JOB', 'Failed to clean up idempotency keys', { error: err.message });
+    }
+
+    // 4. Log the cleanup for audit purposes
     await AuditLogService.log({
       category: AuditLogService.CATEGORY.SYSTEM,
       action: 'SOFT_DELETE_CLEANUP',

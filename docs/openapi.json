@@ -2483,11 +2483,45 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Minimum transaction amount in XLM. Must be a positive, finite decimal with at most 7 decimal places (compared in stroops).",
+            "in": "query",
+            "name": "minAmount",
+            "schema": {
+              "example": "10.5",
+              "exclusiveMinimum": 0,
+              "maximum": 922337203685.4775807,
+              "pattern": "^\\d+(\\.\\d{1,7})?$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Maximum transaction amount in XLM. Must be a positive, finite decimal with at most 7 decimal places (compared in stroops).",
+            "in": "query",
+            "name": "maxAmount",
+            "schema": {
+              "example": "100.0000001",
+              "exclusiveMinimum": 0,
+              "maximum": 922337203685.4775807,
+              "pattern": "^\\d+(\\.\\d{1,7})?$",
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
             "description": "Paginated transaction list"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationError"
+                }
+              }
+            },
+            "description": "Validation error (VALIDATION_ERROR envelope with field-level errors, e.g. non-numeric, negative, infinite or over-precise minAmount/maxAmount)"
           }
         },
         "security": [
