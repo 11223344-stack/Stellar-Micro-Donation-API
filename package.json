@@ -78,6 +78,7 @@
     "docs:db-schema": "node scripts/generate-database-schema.js",
     "docs:db-schema:check": "node scripts/generate-database-schema.js --check",
     "check:isolation": "node scripts/check-test-isolation.js",
+    "check:import-case": "node scripts/check-import-case.js",
     "check:orphans": "node scripts/check-src-orphans.js",
     "check:prometheus-rules": "node scripts/check-prometheus-rules.js",
     "boot-guard": "node scripts/boot-guard.js",
