@@ -53,6 +53,7 @@
     "mutation:watch": "node scripts/run-mutation-tests.js --watch",
     "changelog": "node scripts/generate-changelog.js",
     "changelog:write": "node scripts/generate-changelog.js --write",
+    "changelog:json": "node scripts/generate-changelog.js --json",
     "changelog:check": "node scripts/check-changelog-sync.js",
     "check:no-json-persistence": "node scripts/check-no-json-persistence.js",
     "check:no-tracked-artifacts": "node scripts/check-no-tracked-artifacts.js",

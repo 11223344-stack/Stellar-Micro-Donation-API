@@ -303,7 +303,8 @@ const ENV_VARS = [
   // ── Abuse Detection ─────────────────────────────────────────────
   { group: G13, name: 'ABUSE_ANOMALY_THRESHOLD', type: 'number', default: 0.8, min: 0, max: 1, description: 'Anomaly score (0–1) above which a request pattern is flagged as anomalous' },
   { group: G13, name: 'ABUSE_BLOCK_DURATION_MS', type: 'integer', default: 86400000, example: '3600000', description: 'Duration (ms) a flagged IP remains in the suspicious list' },
-  { group: G13, name: 'ABUSE_DB_PATH', type: 'string', description: 'JSON file where blocked IPs are persisted across restarts. Defaults to `<DATA_DIR>/blockedIps.json`' },
+  { group: G13, name: 'ABUSE_BLOCKLIST_CACHE_TTL_MS', type: 'integer', default: 10000, min: 0, description: 'How long (ms) each instance caches the `blocked_ips` table. A block created on one instance takes effect on the others within this window' },
+  { group: G13, name: 'ABUSE_DB_PATH', type: 'string', description: 'Path of a legacy JSON blocklist to import into the `blocked_ips` table on first start (the file is renamed to `*.migrated` afterwards). Defaults to `<DATA_DIR>/blockedIps.json`' },
   { group: G13, name: 'ABUSE_PATTERN_THRESHOLD', type: 'integer', default: 5, min: 1, description: 'Number of repeated suspicious patterns that triggers the pattern-detection signal' },
   { group: G13, name: 'ABUSE_SUSPICIOUS_THRESHOLD', type: 'integer', default: 10, example: '100', description: 'Number of requests within `ABUSE_WINDOW_MS` that triggers the burst-detection signal' },
   { group: G13, name: 'ABUSE_VELOCITY_THRESHOLD', type: 'integer', default: 30, min: 1, description: 'Requests within `ABUSE_VELOCITY_WINDOW_MS` that trigger the velocity signal' },
@@ -382,6 +383,7 @@ const ENV_VARS = [
   { group: G20, name: 'COMPRESSION_THRESHOLD_BYTES', type: 'integer', default: 1024, description: 'Minimum response size (bytes) before compression is applied' },
   { group: G20, name: 'CSP_REPORT_ONLY', type: 'boolean', default: false, description: 'When `true`, CSP violations are reported but not enforced' },
   { group: G20, name: 'CSP_REPORT_URI', type: 'string', default: '/csp-report', description: 'URI to which CSP violation reports are sent' },
+  { group: G20, name: 'CHANGELOG_JSON_PATH', type: 'string', description: 'Path to the generated machine-readable changelog served by `/changelog`. Defaults to `src/generated/changelog.json`, produced by `npm run changelog:json`' },
   { group: G20, name: 'ENABLE_CHANGELOG_ENDPOINT', type: 'boolean', default: false, description: 'Mount the public `/changelog` endpoint' },
   { group: G20, name: 'FEATURE_FLAGS', type: 'string', description: 'JSON object of feature-flag overrides, e.g. `{"newDonationFlow":true}`. See [docs/feature-flags-runtime.md](./feature-flags-runtime.md)' },
   { group: G20, name: 'FEDERATION_DOMAIN', type: 'string', description: 'Domain used for Stellar federation lookups' },

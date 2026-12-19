@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The optional changelog endpoint (`ENABLE_CHANGELOG_ENDPOINT=true`) no longer fails on every request: the machine-readable changelog is generated from `CHANGELOG.md` into `src/generated/changelog.json` (`npm run changelog:json`, also run in the Docker build), read once and cached, and a missing or malformed file returns `503 CHANGELOG_UNAVAILABLE` instead of a 500 (#2212)
+- The legacy abuse-detection blocklist path now resolves to `data/blockedIps.json` inside the repository instead of one directory above it (#2210)
+
+### Changed
+- The abuse-detection IP blocklist is stored in the new `blocked_ips` table (migration `065_blocked_ips`) instead of a JSON file, read through a per-instance cache (`ABUSE_BLOCKLIST_CACHE_TTL_MS`, default 10s), so blocks and unblocks apply on every replica. An existing JSON blocklist is imported on first start and renamed to `*.migrated`; expired rows are pruned by the retention job (#2211)
+
 ## [1.0.0] - 2025-01-01
 
 ### Removed

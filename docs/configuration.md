@@ -365,7 +365,8 @@ npm run config:check      # what CI runs: schema covers src/, generated files ar
 |---|---|---|---|---|
 | `ABUSE_ANOMALY_THRESHOLD` | number | `0.8` | no | Anomaly score (0–1) above which a request pattern is flagged as anomalous Range: 0–1. |
 | `ABUSE_BLOCK_DURATION_MS` | integer | `86400000` | no | Duration (ms) a flagged IP remains in the suspicious list |
-| `ABUSE_DB_PATH` | string | — | no | JSON file where blocked IPs are persisted across restarts. Defaults to `<DATA_DIR>/blockedIps.json` |
+| `ABUSE_BLOCKLIST_CACHE_TTL_MS` | integer | `10000` | no | How long (ms) each instance caches the `blocked_ips` table. A block created on one instance takes effect on the others within this window Minimum: 0. |
+| `ABUSE_DB_PATH` | string | — | no | Path of a legacy JSON blocklist to import into the `blocked_ips` table on first start (the file is renamed to `*.migrated` afterwards). Defaults to `<DATA_DIR>/blockedIps.json` |
 | `ABUSE_PATTERN_THRESHOLD` | integer | `5` | no | Number of repeated suspicious patterns that triggers the pattern-detection signal Minimum: 1. |
 | `ABUSE_SUSPICIOUS_THRESHOLD` | integer | `10` | no | Number of requests within `ABUSE_WINDOW_MS` that triggers the burst-detection signal |
 | `ABUSE_VELOCITY_THRESHOLD` | integer | `30` | no | Requests within `ABUSE_VELOCITY_WINDOW_MS` that trigger the velocity signal Minimum: 1. |
@@ -479,6 +480,7 @@ npm run config:check      # what CI runs: schema covers src/, generated files ar
 | `COMPRESSION_THRESHOLD_BYTES` | integer | `1024` | no | Minimum response size (bytes) before compression is applied |
 | `CSP_REPORT_ONLY` | boolean | `false` | no | When `true`, CSP violations are reported but not enforced |
 | `CSP_REPORT_URI` | string | `/csp-report` | no | URI to which CSP violation reports are sent |
+| `CHANGELOG_JSON_PATH` | string | — | no | Path to the generated machine-readable changelog served by `/changelog`. Defaults to `src/generated/changelog.json`, produced by `npm run changelog:json` |
 | `ENABLE_CHANGELOG_ENDPOINT` | boolean | `false` | no | Mount the public `/changelog` endpoint |
 | `FEATURE_FLAGS` | string | — | no | JSON object of feature-flag overrides, e.g. `{"newDonationFlow":true}`. See [docs/feature-flags-runtime.md](./feature-flags-runtime.md) |
 | `FEDERATION_DOMAIN` | string | — | no | Domain used for Stellar federation lookups |
