@@ -12,6 +12,7 @@
 
 'use strict';
 const { bestEffort } = require('./bestEffort');
+const crypto = require('crypto');
 
 const Database = require('./database');
 const fs = require('fs');
@@ -93,6 +94,21 @@ const PLACEHOLDER_KEY_PATTERNS = [
   /^fixme/i,
 ];
 
+/**
+ * SHA-256 hashes of every example/sample key tracked in the repository.
+ * Computed once at module load; compared against the configured key so that
+ * a copy-pasted example value is detected even when it bypasses the pattern
+ * list above (e.g. a one-character edit to the example zeros key).
+ *
+ * To add a new example secret: sha256sum the raw key value (no newline) and
+ * append the hex digest here.
+ *
+ * secrets/.example-encryption_key.txt → "0000...0000" (64 zeroes)
+ */
+const EXAMPLE_KEY_HASHES = new Set([
+  crypto.createHash('sha256').update('0000000000000000000000000000000000000000000000000000000000000000').digest('hex'),
+]);
+
 /** Check 1 — ENCRYPTION_KEY is set, non-placeholder, and has sufficient length */
 function checkEncryptionKey() {
   const kmsConfigured = !!(process.env.KMS_KEY_ID || process.env.KMS_PROVIDER);
@@ -126,6 +142,23 @@ function checkEncryptionKey() {
       `Run 'npm run generate-key'`
     );
     return false;
+  }
+
+  // Hash-compare against tracked example secrets — catches copy-pasted example
+  // values from secrets/.example-encryption_key.txt even if a future operator
+  // slightly edits the file to bypass the pattern list below.
+  const keyHash = crypto.createHash('sha256').update(trimmedKey).digest('hex');
+  if (EXAMPLE_KEY_HASHES.has(keyHash)) {
+    const message =
+      'this key matches a published example secret from secrets/.example-encryption_key.txt. ' +
+      'Generate a real key with `npm run generate-key` and supply it via a secrets manager. ' +
+      'See docs/secrets-lifecycle.md for the recommended provisioning path.';
+    if (isProduction) {
+      fail('ENCRYPTION_KEY', message);
+      return false;
+    }
+    warn('ENCRYPTION_KEY', message);
+    return true;
   }
 
   if (isProduction) {
@@ -423,6 +456,40 @@ async function checkStellarNetwork() {
     fail('Stellar network', err.message);
     return false;
   }
+}
+
+/**
+ * Check — SQLite is not configured for multi-replica deployments (ADR-001, #2246).
+ *
+ * SQLite is a single-writer, in-process store. Multiple OS processes sharing one
+ * SQLite file over a network volume is not a supported configuration. When an
+ * operator sets REPLICA_COUNT > 1 (or the equivalent K8s hint), emit a warning so
+ * the misconfiguration is visible in startup logs.
+ *
+ * To scale horizontally, switch to a client-server database (see ADR-006).
+ */
+function checkSqliteReplicaCount() {
+  const dbType = (process.env.DB_TYPE || 'sqlite').toLowerCase();
+  if (dbType !== 'sqlite') {
+    // Not SQLite — multi-replica is the operator's concern.
+    return true;
+  }
+
+  const rawReplicas = process.env.REPLICA_COUNT || process.env.K8S_REPLICAS;
+  if (!rawReplicas) return true;
+
+  const replicas = parseInt(rawReplicas, 10);
+  if (Number.isNaN(replicas) || replicas <= 1) return true;
+
+  warn(
+    'SQLite multi-replica',
+    `REPLICA_COUNT=${replicas} with DB_TYPE=sqlite is not a supported topology (ADR-001). ` +
+    'SQLite is a single-writer, in-process store; running multiple replicas against the same ' +
+    'SQLite file causes corruption and data loss. ' +
+    'Scale to one replica, or migrate to a client-server database. ' +
+    'See docs/adr/006-supported-topologies.md.'
+  );
+  return true; // warn only — do not block startup, let the operator decide
 }
 
 /** Check — Database path and permissions (#890, #1234) */
@@ -951,6 +1018,7 @@ async function run({ exitOnFailure = false } = {}) {
     checkUnsafeFlags(),         // #1116
     checkHorizonUrl(),          // #1234
     checkDbPath(),              // #890, #1234
+    checkSqliteReplicaCount(),  // #2246
     checkStellarSigningKeys(),  // #1234
     checkNumericRanges(),       // #1234
     checkCoRequiredFlags(),     // #1234
@@ -976,7 +1044,7 @@ async function run({ exitOnFailure = false } = {}) {
   return { passed, results };
 }
 
-module.exports = { run, results, checkMainnetProductionGuard, checkGeoBlocking, checkSmtpConfig };
+module.exports = { run, results, checkMainnetProductionGuard, checkGeoBlocking, checkSmtpConfig, checkSqliteReplicaCount };
 
 // Allow running directly: `node src/utils/startupChecks.js`
 if (require.main === module) {

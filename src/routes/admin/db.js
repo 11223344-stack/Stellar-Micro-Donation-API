@@ -6,6 +6,7 @@
  */
 
 const express = require('express');
+const { randomUUID } = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const router = express.Router();
@@ -434,7 +435,7 @@ async function runIntegrityCheck() {
  * Returns { jobId } immediately; poll GET /admin/db/integrity-check/:jobId for results.
  */
 router.post('/integrity-check', checkPermission(PERMISSIONS.ADMIN_ALL), asyncHandler(async (req, res) => {
-  const jobId = `integrity-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const jobId = `integrity-${randomUUID()}`;
   const startedAt = Date.now();
   await Database.run(
     `INSERT INTO admin_jobs (job_id, type, status, started_at) VALUES (?, 'integrity', 'running', ?)`,
