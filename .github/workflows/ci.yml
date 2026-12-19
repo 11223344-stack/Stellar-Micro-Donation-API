@@ -22,13 +22,8 @@ jobs:
           node-version-file: .nvmrc
           cache: 'npm'
       - run: npm ci
-<<<<<<< HEAD
       - name: Parse audit log and central config modules
         run: node --check src/services/AuditLogService.js && node --check src/config/index.js
-=======
-      - name: Parse central configuration module
-        run: node --check src/config/index.js
->>>>>>> 372af698de7f7e90b91a5afb1fcc88142dac98f0
       - run: npm run boot-guard
         env:
           NODE_ENV: test
