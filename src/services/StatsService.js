@@ -610,6 +610,7 @@ class StatsService {
    * @returns {{ start: Date, end: Date, granularity: string }}
    */
   static parsePeriod(period = '30d') {
+    const { addUtcDays, addUtcMonths, addUtcYears } = require('../utils/timeWindows');
     const now = new Date();
     const match = String(period).match(/^(\d+)(h|d|w|m|y)$/i);
     if (!match) {
@@ -623,11 +624,11 @@ class StatsService {
     const start = new Date(now);
 
     switch (unit.toLowerCase()) {
-      case 'h': start.setHours(start.getHours() - num); break;
-      case 'd': start.setDate(start.getDate() - num); break;
-      case 'w': start.setDate(start.getDate() - num * 7); break;
-      case 'm': start.setMonth(start.getMonth() - num); break;
-      case 'y': start.setFullYear(start.getFullYear() - num); break;
+      case 'h': start.setUTCHours(start.getUTCHours() - num); break;
+      case 'd': start.setTime(addUtcDays(start, -num).getTime()); break;
+      case 'w': start.setTime(addUtcDays(start, -num * 7).getTime()); break;
+      case 'm': start.setTime(addUtcMonths(start, -num).getTime()); break;
+      case 'y': start.setTime(addUtcYears(start, -num).getTime()); break;
     }
 
     const hours = (now - start) / 3_600_000;

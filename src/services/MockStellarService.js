@@ -43,7 +43,26 @@ class MockStellarService extends StellarServiceInterface {
 
     // Controls the outcome of simulateTransaction() — see setSimulationOutcome()
     this.simulationOutcome = 'success';
-    
+
+    // Strict sequence enforcement: when enabled, submissions must carry the
+    // exact next expected sequence number for the source account, otherwise
+    // they are rejected with a tx_bad_seq error.
+    this.strictSequence = Boolean(config.strictSequence);
+    this.expectedSequences = new Map();
+    this.sequenceRejections = 0;
+
+    // Fault-injection hooks for Horizon outage tests. Each hook is a function
+    // (or a static error descriptor) invoked on the matching path; returning a
+    // truthy value causes the simulated Horizon failure to be thrown.
+    this.horizonFaults = {
+      read: null,
+      submit: null,
+    };
+
+    // Hook invoked when an instance is simulated to die while holding a
+    // sequence lock. Callers register a callback that releases/expires the lock.
+    this.onInstanceCrash = null;
+
     this.failureSimulation = {
       enabled: false,
       type: null,
@@ -577,6 +596,138 @@ class MockStellarService extends StellarServiceInterface {
     this._submitTransactionShouldFail = Boolean(shouldFail);
   }
 
+  // === Strict sequence enforcement ===
+  enableStrictSequence(enabled = true) {
+    this.strictSequence = Boolean(enabled);
+  }
+
+  setExpectedSequence(publicKey, sequence) {
+    this.expectedSequences.set(publicKey, Number(sequence));
+  }
+
+  getExpectedSequence(publicKey) {
+    return this.expectedSequences.get(publicKey);
+  }
+
+  resetSequences() {
+    this.expectedSequences.clear();
+    this.sequenceRejections = 0;
+  }
+
+  getSequenceRejectionCount() {
+    return this.sequenceRejections;
+  }
+
+  /**
+   * Validate a submission's sequence number against the expected next sequence
+   * for its source account. Throws a retryable tx_bad_seq BusinessLogicError on
+   * mismatch. When strictSequence is disabled this is a no-op.
+   */
+  _enforceSequence(sourcePublicKey, sequence) {
+    if (!this.strictSequence) return;
+    if (!sourcePublicKey) return;
+
+    const expected = this.expectedSequences.get(sourcePublicKey);
+    if (expected === undefined) {
+      // First observed submission establishes the baseline.
+      this.expectedSequences.set(sourcePublicKey, Number(sequence) + 1);
+      return;
+    }
+
+    if (Number(sequence) !== expected) {
+      this.sequenceRejections += 1;
+      throw new BusinessLogicError(
+        ERROR_CODES.TRANSACTION_FAILED,
+        'tx_bad_seq: Transaction sequence number does not match source account. This usually indicates a concurrent transaction.',
+        { retryable: true, retryAfter: 1000, code: 'tx_bad_seq' }
+      );
+    }
+
+    this.expectedSequences.set(sourcePublicKey, expected + 1);
+  }
+
+  // === Horizon fault injection ===
+  /**
+   * Register a fault for a Horizon path ('read' or 'submit').
+   * `fault` may be a function (called with the request context) or an object
+   * like { type: 'timeout' | 'rate_limit' | 'unavailable', retryAfter }.
+   */
+  setHorizonFault(path, fault) {
+    if (path !== 'read' && path !== 'submit') {
+      throw new ValidationError(`Unknown Horizon fault path: ${path}`);
+    }
+    this.horizonFaults[path] = fault;
+  }
+
+  clearHorizonFaults() {
+    this.horizonFaults.read = null;
+    this.horizonFaults.submit = null;
+  }
+
+  _throwHorizonFault(fault) {
+    const type = typeof fault === 'string' ? fault : fault.type;
+    const retryAfter = (typeof fault === 'object' && fault.retryAfter) || undefined;
+
+    switch (type) {
+      case 'timeout':
+        throw new BusinessLogicError(
+          ERROR_CODES.TRANSACTION_FAILED,
+          'Horizon request timed out',
+          { retryable: true, retryAfter: retryAfter || 5000, statusCode: 504, code: 'horizon_timeout' }
+        );
+      case 'rate_limit':
+      case '429':
+        throw new BusinessLogicError(
+          ERROR_CODES.TRANSACTION_FAILED,
+          'Horizon rate limit exceeded: Too many requests to Stellar network. Please slow down.',
+          { retryable: true, retryAfter: retryAfter || 1000, statusCode: 429, code: 'horizon_rate_limit' }
+        );
+      case 'unavailable':
+      case '503':
+        throw new BusinessLogicError(
+          ERROR_CODES.TRANSACTION_FAILED,
+          'Service temporarily unavailable: Stellar Horizon is under maintenance. Please try again later.',
+          { retryable: true, retryAfter: retryAfter || 10000, statusCode: 503, code: 'horizon_unavailable' }
+        );
+      default:
+        throw new BusinessLogicError(
+          ERROR_CODES.TRANSACTION_FAILED,
+          'Horizon request failed',
+          { retryable: true, retryAfter: retryAfter || 3000, statusCode: 500 }
+        );
+    }
+  }
+
+  _maybeThrowHorizonFault(path, context = {}) {
+    const fault = this.horizonFaults[path];
+    if (!fault) return;
+    const resolved = typeof fault === 'function' ? fault(context) : fault;
+    if (resolved) {
+      this._throwHorizonFault(resolved);
+    }
+  }
+
+  // === Instance crash simulation ===
+  /**
+   * Simulate this instance dying while holding a sequence lock. Invokes the
+   * registered onInstanceCrash hook (if any) so tests can expire/release the
+   * lock, then throws a fatal error to abort the in-flight operation.
+   */
+  simulateInstanceCrash(context = {}) {
+    if (typeof this.onInstanceCrash === 'function') {
+      this.onInstanceCrash(context);
+    }
+    throw new BusinessLogicError(
+      ERROR_CODES.TRANSACTION_FAILED,
+      'Simulated instance crash while holding sequence lock',
+      { retryable: false, code: 'instance_crash' }
+    );
+  }
+
+  setOnInstanceCrash(handler) {
+    this.onInstanceCrash = typeof handler === 'function' ? handler : null;
+  }
+
   // === Delegate to modules ===
   // Accounts module methods
   async createWallet() { return this.accounts.createWallet(); }
@@ -588,7 +739,10 @@ class MockStellarService extends StellarServiceInterface {
     }
     return null;
   }
-  async getBalance(publicKey) { return this.accounts.getBalance(publicKey); }
+  async getBalance(publicKey) {
+    this._maybeThrowHorizonFault('read', { publicKey });
+    return this.accounts.getBalance(publicKey);
+  }
   async fundTestnetWallet(publicKey) { return this.accounts.fundTestnetWallet(publicKey); }
   async fundWithFriendbot(publicKey) { return this.accounts.fundWithFriendbot(publicKey); }
   async createSponsoredAccount(sponsorSecret, publicKey) { return this.accounts.createSponsoredAccount(sponsorSecret, publicKey); }
@@ -596,10 +750,22 @@ class MockStellarService extends StellarServiceInterface {
   async revokeSponsoredAccount(sponsorSecret, publicKey) { return this.accounts.revokeSponsoredAccount(sponsorSecret, publicKey); }
   async revokeSponsorship(sponsorSecret, publicKey, entryType) { return this.accounts.revokeSponsorship(sponsorSecret, publicKey, entryType); }
   async getSponsorshipStatus(publicKey) { return this.accounts.getSponsorshipStatus(publicKey); }
-  async isAccountFunded(publicKey) { return this.accounts.isAccountFunded(publicKey); }
-  async loadAccount(address) { return this.accounts.loadAccount(address); }
-  async getAccountSequence(address) { return this.accounts.getAccountSequence(address); }
-  async getAccountBalances(publicKey) { return this.accounts.getAccountBalances(publicKey); }
+  async isAccountFunded(publicKey) {
+    this._maybeThrowHorizonFault('read', { publicKey });
+    return this.accounts.isAccountFunded(publicKey);
+  }
+  async loadAccount(address) {
+    this._maybeThrowHorizonFault('read', { address });
+    return this.accounts.loadAccount(address);
+  }
+  async getAccountSequence(address) {
+    this._maybeThrowHorizonFault('read', { address });
+    return this.accounts.getAccountSequence(address);
+  }
+  async getAccountBalances(publicKey) {
+    this._maybeThrowHorizonFault('read', { publicKey });
+    return this.accounts.getAccountBalances(publicKey);
+  }
   async setInflationDestination(sourceSecret, destinationPublicKey) { 
     return this.accounts.setInflationDestination(sourceSecret, destinationPublicKey); 
   }
@@ -624,27 +790,43 @@ class MockStellarService extends StellarServiceInterface {
   async signTransaction(transaction, secretKey) { 
     return this.payments.signTransaction(transaction, secretKey); 
   }
-  async submitTransaction(tx) { return this.payments.submitTransaction(tx); }
-  async submitSignedTransaction(signedXDR) { return this.payments.submitSignedTransaction(signedXDR); }
-  async sendDonation(params) { return this.payments.sendDonation(params); }
+  async submitTransaction(tx) {
+    this._maybeThrowHorizonFault('submit', { tx });
+    if (tx && tx.source && tx.sequence !== undefined) {
+      this._enforceSequence(tx.source, tx.sequence);
+    }
+    return this.payments.submitTransaction(tx);
+  }
+  async submitSignedTransaction(signedXDR) {
+    this._maybeThrowHorizonFault('submit', { signedXDR });
+    return this.payments.submitSignedTransaction(signedXDR);
+  }
+  async sendDonation(params) {
+    this._maybeThrowHorizonFault('submit', { params });
+    return this.payments.sendDonation(params);
+  }
   async discoverBestPath(params) { return this.payments.discoverBestPath(params); }
   async pathPayment(sourceAsset, sourceAmount, destAsset, destAmount, path, options = {}) { 
     return this.payments.pathPayment(sourceAsset, sourceAmount, destAsset, destAmount, path, options); 
   }
-  async sendBatchDonations(sourceSecret, payments) { 
-    return this.payments.sendBatchDonations(sourceSecret, payments); 
+  async sendBatchDonations(sourceSecret, payments) {
+    this._maybeThrowHorizonFault('submit', { sourceSecret, payments });
+    return this.payments.sendBatchDonations(sourceSecret, payments);
   }
-  async getTransactionHistory(publicKey, limit = 10) { 
-    return this.payments.getTransactionHistory(publicKey, limit); 
+  async getTransactionHistory(publicKey, limit = 10) {
+    this._maybeThrowHorizonFault('read', { publicKey, limit });
+    return this.payments.getTransactionHistory(publicKey, limit);
   }
-  async verifyTransaction(transactionHash) { 
-    return this.payments.verifyTransaction(transactionHash); 
+  async verifyTransaction(transactionHash) {
+    this._maybeThrowHorizonFault('read', { transactionHash });
+    return this.payments.verifyTransaction(transactionHash);
   }
   streamTransactions(publicKey, onTransaction) { 
     return this.payments.streamTransactions(publicKey, onTransaction); 
   }
-  async sendPayment(sourcePublicKey, destinationPublic, amount, memo = '') { 
-    return this.payments.sendPayment(sourcePublicKey, destinationPublic, amount, memo); 
+  async sendPayment(sourcePublicKey, destinationPublic, amount, memo = '') {
+    this._maybeThrowHorizonFault('submit', { sourcePublicKey, destinationPublic, amount, memo });
+    return this.payments.sendPayment(sourcePublicKey, destinationPublic, amount, memo);
   }
   async openChannel(sourceSecret, recipientPublicKey, depositAmount) { return this.channels.openChannel(sourceSecret, recipientPublicKey, depositAmount); }
   async updateChannel(channelId, newAmount) { return this.channels.updateChannel(channelId, newAmount); }
@@ -658,12 +840,16 @@ class MockStellarService extends StellarServiceInterface {
   async findPaymentPaths(sourcePublicKey, destPublicKey, destAsset, destAmount) { 
     return this.payments.findPaymentPaths(sourcePublicKey, destPublicKey, destAsset, destAmount); 
   }
-  async getTransaction(transactionHash) { 
-    return this.payments.getTransaction(transactionHash); 
+  async getTransaction(transactionHash) {
+    this._maybeThrowHorizonFault('read', { transactionHash });
+    return this.payments.getTransaction(transactionHash);
   }
   stroopsToXlm(stroops) { return this.payments.stroopsToXlm(stroops); }
   xlmToStroops(xlm) { return this.payments.xlmToStroops(xlm); }
-  async simulateTransaction(xdr) { return this.payments.simulateTransaction(xdr); }
+  async simulateTransaction(xdr) {
+    this._maybeThrowHorizonFault('read', { xdr });
+    return this.payments.simulateTransaction(xdr);
+  }
 
   // Delegate other modules' methods as needed
   async estimateFee(operationCount = 1) { return this.fees.estimateFee(operationCount); }

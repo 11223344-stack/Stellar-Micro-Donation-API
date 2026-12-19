@@ -45,6 +45,31 @@ const changelogRoutes = require('../routes/changelog');
 const env = require('../config/env');
 const priceOracle = require('../services/PriceOracleService');
 
+// ── Auth policy declarations ──────────────────────────────────────────────────
+// Every route mounted by this module must declare an explicit auth policy.
+// The route-table security test (tests/bootstrap/route-security.test.js) walks
+// the assembled Express stack and fails if any route lacks a decision here.
+//
+// Policy values:
+//   'public'      — intentionally unauthenticated
+//   'apiKey'      — requireApiKey
+//   'admin'       — requireApiKey + requireAdmin()
+//   'admin+totp'  — requireApiKey + requireAdmin() + requireAdminTOTP()
+//
+// `permission` is the RBAC permission required (when applicable).
+const AUTH_POLICIES = {
+  public:     { policy: 'public',     middleware: [] },
+  apiKey:     { policy: 'apiKey',     middleware: [requireApiKey] },
+  admin:      { policy: 'admin',      middleware: [requireApiKey, rbac.requireAdmin()] },
+  adminTotp:  { policy: 'admin+totp', middleware: [requireApiKey, rbac.requireAdmin(), requireAdminTOTP()] },
+};
+
+// Contract routes are feature-flagged off by default (see docs/adr/ for the
+// Soroban scope decision). When enabled they require admin auth.
+const CONTRACTS_FEATURE_FLAG = 'ENABLE_CONTRACTS_ROUTES';
+const contractsRoutesEnabled = () => env.readEnv(CONTRACTS_FEATURE_FLAG) === true;
+=======
+
 // ── Versioned API v1 routes ────────────────────────────────────────────────────
 const V1_ROUTES = [
   ['/fees',                           require('../routes/fees')],
@@ -71,7 +96,7 @@ const V1_ROUTES = [
   ['/auth',                           require('../routes/auth')],
   ['/docs',                           require('../routes/docs')],
   ['/transactions',                   require('../routes/transactions')],
-  ['/contracts',                      require('../routes/contracts')],
+  // /contracts is mounted conditionally below (feature-flagged, default off).
   ['/claimable-balances',             require('../routes/claimableBalances')],
   ['/liquidity-pools',                require('../routes/liquidity-pools')],
   ['/channels',                       require('../routes/channels')],
@@ -343,6 +368,12 @@ function mountRoutes(app, services = {}) {
   // Network routes require separate injection
   apiV1.use('/network', networkRoutes);
 
+  // Contract routes (Soroban) — feature-flagged, default off. When enabled,
+  // every contract route requires admin auth (see AUTH_POLICIES.admin).
+  if (contractsRoutesEnabled()) {
+    apiV1.use('/contracts', ...AUTH_POLICIES.admin.middleware, require('../routes/contracts'));
+  }
+
   // Corporate matching member endpoints (admin + v2 routers live in the same module)
   apiV1.use('/corporate-matching', corporateMatchingRoutes);
 
@@ -508,4 +539,7 @@ module.exports = {
   LEGACY_SUNSET,
   legacyRedirect,
   getLegacyPathMetrics,
+  AUTH_POLICIES,
+  CONTRACTS_FEATURE_FLAG,
+  contractsRoutesEnabled,
 };

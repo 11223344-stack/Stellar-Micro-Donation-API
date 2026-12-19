@@ -85,6 +85,12 @@ jobs:
           node-version-file: .nvmrc
           cache: 'npm'
       - run: npm ci
+      - name: Reject tracked JavaScript conflict markers
+        run: |
+          if git grep -n -E '^(<<<<<<< |=======|>>>>>>> )' -- '*.js' '*.jsx' '*.cjs' '*.mjs'; then
+            echo 'Unresolved merge conflict marker found in tracked JavaScript.' >&2
+            exit 1
+          fi
       # ADR-004: no float arithmetic on money. Fails on findings beyond the
       # KNOWN_FLOAT_MONEY baseline in the script.
       - run: npm run check:no-float-money

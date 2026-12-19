@@ -1333,6 +1333,50 @@
         ]
       }
     },
+    "/api/v1/contracts/{contractId}/events": {
+      "get": {
+        "description": "Returns Soroban contract events for the given contract id. Requires an API key and the admin role, consistent with the other contract routes.",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "contractId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Contract events"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "description": "Admin role required"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          }
+        ],
+        "summary": "Get events emitted by a Soroban contract",
+        "tags": [
+          "Contracts"
+        ]
+      }
+    },
     "/api/v2/corporate-matching": {
       "get": {
         "parameters": [
@@ -2717,6 +2761,10 @@
     {
       "description": "/api/v2 corporate matching program endpoints (admin-only), using the standardized envelope (Issue",
       "name": "V2 Corporate Matching"
+    },
+    {
+      "description": "Soroban contract invocation, simulation, state and event endpoints (admin only)",
+      "name": "Contracts"
     }
   ]
 }
