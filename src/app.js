@@ -22,7 +22,7 @@ const { resolveTrustProxy, trustProxyStartupWarning } = require('./utils/trustPr
  *
  * @returns {import('express').Application}
  */
-function createApp() {
+function createApp(overrides = {}) {
   const app = express();
 
   app.set('trust proxy', resolveTrustProxy(process.env.TRUSTED_PROXIES));
@@ -35,28 +35,20 @@ function createApp() {
     require('./utils/log').warn('APP', proxyWarning);
   }
 
-  const stellarService = serviceContainer.getStellarService();
-  const reconciliationService = serviceContainer.getTransactionReconciliationService();
-  const recurringDonationScheduler = serviceContainer.getRecurringDonationScheduler();
-  const networkStatusService = serviceContainer.getNetworkStatusService();
-  const transactionSyncScheduler = serviceContainer.getTransactionSyncScheduler();
-  const feeBumpService = serviceContainer.getFeeBumpService();
-  const serviceAccountBalanceMonitor = serviceContainer.getServiceAccountBalanceMonitor();
-
-  const { setService: setNetworkService } = require('./routes/network');
-  setNetworkService(networkStatusService);
+  const services = {
+    stellarService: overrides.stellarService || serviceContainer.getStellarService(),
+    reconciliationService: overrides.reconciliationService || serviceContainer.getTransactionReconciliationService(),
+    recurringDonationScheduler: overrides.recurringDonationScheduler || serviceContainer.getRecurringDonationScheduler(),
+    networkStatusService: overrides.networkStatusService || serviceContainer.getNetworkStatusService(),
+    transactionSyncScheduler: overrides.transactionSyncScheduler || serviceContainer.getTransactionSyncScheduler(),
+    feeBumpService: overrides.feeBumpService || serviceContainer.getFeeBumpService(),
+    serviceAccountBalanceMonitor: overrides.serviceAccountBalanceMonitor || serviceContainer.getServiceAccountBalanceMonitor(),
+  };
+  app.locals.routeServices = services;
 
   applyMiddleware(app);
 
-  mountRoutes(app, {
-    stellarService,
-    reconciliationService,
-    recurringDonationScheduler,
-    networkStatusService,
-    transactionSyncScheduler,
-    feeBumpService,
-    serviceAccountBalanceMonitor,
-  });
+  mountRoutes(app, services);
 
   return app;
 }

@@ -24,7 +24,7 @@ The E2E test suite provides comprehensive coverage of the entire donation lifecy
    API_KEYS=e2e-test-key,e2e-admin-key
    ```
 
-2. **Node.js**: Requires Node.js 20 or higher
+2. **Node.js**: Requires Node.js 24 (see `.nvmrc`)
 
 3. **Network Access**: Your environment must have internet access to Stellar testnet
 
