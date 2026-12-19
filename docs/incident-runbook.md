@@ -53,6 +53,8 @@
 - Donations return `503 SERVICE_UNAVAILABLE` or `STELLAR_NETWORK_ERROR`.
 - Circuit breaker (if enabled) logs `circuit opened for horizon`.
 
+> 📖 **Per-endpoint contract:** For exactly what the API returns (status codes, `Retry-After` headers, donation queueing, and circuit-breaker transitions) on Horizon timeouts, `429`s and `5xx`s, see [Horizon Outage Behaviour](horizon-outage-behaviour.md). The current circuit-breaker state is exposed in `GET /health` under `horizon.circuitBreaker`.
+
 ### Mitigation steps
 
 1. **Confirm the outage scope.**
@@ -81,9 +83,10 @@
    HORIZON_URL=https://horizon-testnet.stellar.org
    ```
 
-4. **Check the circuit breaker state** via admin endpoint (if available):
+4. **Check the circuit breaker state.** It is visible in the health payload (`horizon.circuitBreaker`), and via the admin endpoint (if available):
 
    ```bash
+   GET /health
    GET /admin/circuit-breaker/state
    ```
 
@@ -478,6 +481,7 @@ Fill this in after every SEV-1 or SEV-2 incident:
 
 *Related documents:*
 - [Architecture Overview](architecture/architecture.md)
+- [Horizon Outage Behaviour](horizon-outage-behaviour.md)
 - Runtime Assumptions & Configuration
 - [Versioning & Deprecation Policy](versioning-strategy.md)
 - [Security Policy](../SECURITY.md)
