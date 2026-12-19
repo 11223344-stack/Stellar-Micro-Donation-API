@@ -65,8 +65,7 @@ The project supports the following Node.js LTS versions as defined in `package.j
 ### Testing Matrix
 
 The CI pipeline runs tests against:
-- **Node.js 20.x** (LTS, Active - target development version)
-- **Node.js 22.x** (LTS, current - forward compatibility)
+- **Node.js 24** (project minimum and CI runtime; see `.nvmrc`)
 
 ### Why This Matrix?
 
@@ -250,7 +249,7 @@ If tests fail on only one Node.js version:
 | Fresh checkout | 3-4 min | Miss |
 | Dev changes only | 2-2.5 min | Hit |
 | Dependency update | 2.5-3 min | Miss |
-| Node 20 + 22 (parallel) | 2-3 min | Hit |
+| Node 24 | 2-3 min | Hit |
 
 ### Optimization Opportunities
 

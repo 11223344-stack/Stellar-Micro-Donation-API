@@ -204,7 +204,7 @@ CVE-2024-12345  # No patch available in Alpine 3.19; low exploitability in conta
 CVE-2024-67890  # False positive - vulnerability in CLI tool we don't use; only affects interactive mode | Expiry: 2026-06-30 | Reviewer: DevOps Lead
 
 # Example: Accepted risk (requires security team approval)
-CVE-2024-11111  # Risk accepted - requires Node.js 22 upgrade which is not compatible with current dependencies; planned for Q2 2026 | Expiry: 2026-06-30 | Reviewer: CTO
+CVE-2024-11111  # Risk accepted - requires a Node.js 24-compatible dependency update; expiry and reviewer must be refreshed by maintainers
 ```
 
 ### Allowlist Entry Requirements

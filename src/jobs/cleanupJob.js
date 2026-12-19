@@ -15,7 +15,7 @@ const CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000; // 24 hours
 const LOCK_NAME = 'cleanup_job';
 
 async function runCleanup() {
-  const isLeader = await leaderElection.acquireLease(LOCK_NAME, CLEANUP_INTERVAL_MS * 2);
+  const isLeader = await leaderElection.acquireLease(LOCK_NAME, CLEANUP_INTERVAL_MS * 2, { onError: 'allow' });
   if (!isLeader) {
     log.debug('CLEANUP_JOB', 'Skipping cleanup tick — lease held by another instance');
     return;

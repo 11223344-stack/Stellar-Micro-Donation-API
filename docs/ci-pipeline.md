@@ -35,7 +35,7 @@ Each baseline only lists findings that were already on `main` when the guard
 was added. Shrink them as you fix entries, and never add to them for new code.
 Every guard has a `--strict` mode that ignores its baseline.
 
-### 3. Test Job (`test`, Node 20.x and 22.x)
+### 3. Test Job (`test`, Node 24)
 Runs `npm run test:coverage:ci`, the coverage threshold, the OpenAPI sync check,
 the no-JSON-persistence and changelog checks, and `npm audit --audit-level=high`.
 
@@ -60,8 +60,7 @@ merges into `main` (Settings → Branches → branch protection rule for `main` 
 
 - `lint`
 - `guards`
-- `Test on Node.js 20.x`
-- `Test on Node.js 22.x`
+- `Test on Node.js 24`
 - `smoke`
 
 `quarantine` must stay optional.

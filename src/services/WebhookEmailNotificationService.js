@@ -285,10 +285,9 @@ This is an automated notification from Stellar Micro-Donation API.
    */
   async _recordMetric(metricName, webhookId) {
     try {
-      const MetricsService = require('./MetricsService');
-      if (MetricsService) {
-        MetricsService.increment(metricName, { webhookId });
-      }
+      const { webhookEmailNotificationsTotal } = require('../utils/metrics');
+      const result = metricName.endsWith('_sent') ? 'sent' : 'failed';
+      webhookEmailNotificationsTotal.inc({ result });
     } catch (_) {
       // Metrics service may not be available
     }

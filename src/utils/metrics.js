@@ -19,6 +19,13 @@ const v8 = require('v8');
 // Use a dedicated registry so tests can reset state cleanly
 const registry = new client.Registry();
 
+const webhookEmailNotificationsTotal = new client.Counter({
+  name: 'webhook_email_notifications_total',
+  help: 'Total webhook email notifications by delivery result',
+  labelNames: ['result'],
+  registers: [registry],
+});
+
 // Collect default Node.js / process metrics (memory, CPU, event loop lag, etc.)
 if (process.env.NODE_ENV !== 'test' && process.env.NODE_ENV !== 'testing') {
   client.collectDefaultMetrics({ register: registry });
@@ -740,6 +747,7 @@ function recordSqliteIntegrityCheck(ok) {
 }
 
 module.exports = {
+  webhookEmailNotificationsTotal,
   boundedCacheSize,
   apiKeyCacheLookups,
   rateLimitStoreFallbackTotal,

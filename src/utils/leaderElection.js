@@ -60,8 +60,15 @@ class LeaderElection {
    * @param {number} ttlMs  - Lease duration in milliseconds
    * @returns {Promise<boolean>} true if this instance holds the lease, false otherwise
    */
-  async acquireLease(name, ttlMs) {
-    if (!db) return true; // No DB available — fail-open (single-instance safe)
+  async acquireLease(name, ttlMs, { onError = 'deny' } = {}) {
+    if (!['deny', 'allow'].includes(onError)) {
+      throw new TypeError("onError must be either 'deny' or 'allow'");
+    }
+    if (!db) {
+      recordLockMetric('recordSchedulerLockAcquisition', 'failed');
+      log.warn('LEADER_ELECTION', 'Database unavailable; applying lease error policy', { job: name, onError });
+      return onError === 'allow';
+    }
 
     const now = Date.now();
     const expires = now + ttlMs;
@@ -112,11 +119,11 @@ class LeaderElection {
       return isLeader;
     } catch (err) {
       recordLockMetric('recordSchedulerLockAcquisition', 'failed');
-      log.warn('LEADER_ELECTION', 'acquireLease error — failing open', {
+      log.warn('LEADER_ELECTION', `acquireLease error — ${onError === 'allow' ? 'failing open' : 'denying leadership'}`, {
         job: name,
         error: err.message,
       });
-      return true; // fail-open: if DB is broken, let the job run
+      return onError === 'allow';
     }
   }
 

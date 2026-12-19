@@ -832,28 +832,9 @@ class WebhookService {
    * @returns {Promise<void>}
    */
   async flushPending() {
-    let pending;
-    try {
-      const Database = require('../utils/database');
-      pending = await Database.all(
-        `SELECT * FROM webhooks WHERE is_active = 1 AND consecutive_failures > 0`,
-        []
-      );
-    } catch {
-      return;
-    }
-
-    if (!pending || pending.length === 0) return;
-
-    log.info('WEBHOOK_SERVICE', 'Flushing pending webhook deliveries', { count: pending.length });
-
-    await Promise.allSettled(
-      pending.map((webhook) =>
-        WebhookService._deliverWithRetry(webhook, 'flush', { flushed: true }, 0).catch(bestEffort('src/services/WebhookService.js:791'))
-      )
-    );
-
-    log.info('WEBHOOK_SERVICE', 'Webhook flush complete');
+    // Pending deliveries are durable in webhook_retries. The retry worker
+    // resumes them after startup; shutdown must never synthesize an event.
+    return { processed: 0, deferred: true };
   }
 }
 
