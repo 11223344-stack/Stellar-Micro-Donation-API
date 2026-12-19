@@ -39,13 +39,14 @@ class AnomalyDetectionService {
      * Per-key usage history (in-memory detection window).
      * @type {Map<string, Array<{ip: string, country: string, hour: number, timestamp: number, endpoint: string}>>}
      */
-    this._history = new Map();
+    const Cache = require('../utils/cache');
+    this._history = Cache.createBounded({ maxSize: 1000, ttlMs: HISTORY_WINDOW_MS, metric: 'anomaly_history' });
 
     /**
      * Detected anomaly records.
      * @type {Map<string, Array<{type: string, detail: string, timestamp: number}>>}
      */
-    this._anomalies = new Map();
+    this._anomalies = Cache.createBounded({ maxSize: 1000, ttlMs: HISTORY_WINDOW_MS, metric: 'anomaly_records' });
 
     /** Optional webhook URL for anomaly alerts. */
     this.webhookUrl = process.env.ANOMALY_WEBHOOK_URL || null;
@@ -65,12 +66,11 @@ class AnomalyDetectionService {
 
     // Rehydrate detection window
     const historyRows = await Database.query(
-      'SELECT key_id, ip, country, hour, request_timestamp, endpoint FROM anomaly_history WHERE request_timestamp >= ?',
+      'SELECT key_id, ip, country, hour, request_timestamp, endpoint FROM anomaly_history WHERE request_timestamp >= ? ORDER BY request_timestamp ASC',
       [cutoff]
     );
     for (const row of historyRows) {
-      if (!this._history.has(row.key_id)) this._history.set(row.key_id, []);
-      this._history.get(row.key_id).push({
+      this._append(this._history, row.key_id, {
         ip: row.ip,
         country: row.country,
         hour: row.hour,
@@ -81,12 +81,11 @@ class AnomalyDetectionService {
 
     // Rehydrate flagged anomalies
     const anomalyRows = await Database.query(
-      'SELECT key_id, type, detail, timestamp FROM anomaly_records WHERE timestamp >= ?',
+      'SELECT key_id, type, detail, timestamp FROM anomaly_records WHERE timestamp >= ? ORDER BY timestamp ASC',
       [cutoff]
     );
     for (const row of anomalyRows) {
-      if (!this._anomalies.has(row.key_id)) this._anomalies.set(row.key_id, []);
-      this._anomalies.get(row.key_id).push({
+      this._append(this._anomalies, row.key_id, {
         type: row.type,
         detail: row.detail,
         timestamp: row.timestamp,
@@ -97,6 +96,14 @@ class AnomalyDetectionService {
       historyKeys: this._history.size,
       anomalyKeys: this._anomalies.size,
     });
+  }
+
+  _append(cache, keyId, event) {
+    const events = cache.get(keyId) || [];
+    if (events.length >= 1000) events.shift();
+    events.push(event);
+    cache.set(keyId, events);
+    return events;
   }
 
   _persistHistoryEntry(keyId, entry) {
@@ -141,21 +148,18 @@ class AnomalyDetectionService {
     const hour = new Date(ts).getUTCHours();
     const entry = { ip, country, hour, timestamp: ts, endpoint };
 
-    if (!this._history.has(keyId)) this._history.set(keyId, []);
-    this._history.get(keyId).push(entry);
+    const history = this._append(this._history, keyId, entry);
 
     // Persist to DB (fire-and-forget)
     this._persistHistoryEntry(keyId, entry);
 
-    const history = this._history.get(keyId);
     if (history.length < MIN_BASELINE_REQUESTS) return [];
 
     const detected = this._detect(keyId, history, { ip, country, hour, timestamp: ts, endpoint });
 
     if (detected.length > 0) {
-      if (!this._anomalies.has(keyId)) this._anomalies.set(keyId, []);
       for (const a of detected) {
-        this._anomalies.get(keyId).push({ ...a, timestamp: ts });
+        this._append(this._anomalies, keyId, { ...a, timestamp: ts });
         this._persistAnomalyRecord(keyId, a, ts);
       }
       await this._sendAlert(keyId, detected);

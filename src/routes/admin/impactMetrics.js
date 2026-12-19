@@ -118,20 +118,21 @@ router.get('/dashboard', requireApiKey, requireAdmin(), asyncHandler(async (req,
     // Calculate date range
     const endDate = new Date();
     const startDate = new Date();
+    const { addUtcDays, addUtcYears } = require('../../utils/timeWindows');
     
     switch (period) {
       case '90d':
-        startDate.setDate(startDate.getDate() - 90);
+        startDate.setTime(addUtcDays(startDate, -90).getTime());
         break;
       case '1y':
-        startDate.setFullYear(startDate.getFullYear() - 1);
+        startDate.setTime(addUtcYears(startDate, -1).getTime());
         break;
       case 'all':
-        startDate.setFullYear(1970);
+        startDate.setTime(Date.UTC(1970, 0, 1));
         break;
       case '30d':
       default:
-        startDate.setDate(startDate.getDate() - 30);
+        startDate.setTime(addUtcDays(startDate, -30).getTime());
     }
 
     const startIso = startDate.toISOString();

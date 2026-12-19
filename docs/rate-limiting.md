@@ -305,9 +305,19 @@ There is no other rate-limit store; the former `src/middleware/RateLimitStore.js
 
 ### Backends
 
-By default counters live in an in-process fixed-window map (`MemoryRateLimitStore`).
-That is fine for a single instance; with N instances a client can make up to N times
-each limit.
+In production the factory selects Redis for all limiters, including donation listing.
+Local development defaults to the in-process store and can opt into Redis. If the
+factory falls back to memory at startup, each replica counts independently and a
+client may receive up to one quota per replica.
+
+| Shared counter | Scope |
+|---|---|
+| Per-key quota, including legacy keys | Key ID or stable hash of the configured legacy key |
+| Donation creation, verification, batch, bulk import, listing, friendbot, stats, live history, transaction decoding | API-key ID when available under the limiter's existing policy, otherwise client IP |
+| Auth token, refresh, IP challenge, health checks, admin DB stats, system info, startup report | Client IP |
+| Account challenge | Requested Stellar account |
+| Tiers and receipts | Configured route namespace and client identity |
+| Abuse detectors | Detector-specific IP or key counters |
 
 For **multi-instance deployments** set:
 
@@ -329,9 +339,10 @@ works with `ioredis` or `redis` (v4); install one of them when enabling Redis.
 | Store error on a request, `RATE_LIMIT_FAIL_OPEN` unset/`true` | **Fail-open**: request allowed | `error RATE_LIMIT_STORE` with `policy: "fail-open"` |
 | Store error on a request, `RATE_LIMIT_FAIL_OPEN=false` | **Fail-closed**: request rejected with 429 | `error RATE_LIMIT_STORE` with `policy: "fail-closed"` |
 | Store error in abuse detection | Counter skipped (detection is observe-only) | `error ABUSE_DETECTION` |
-| Legacy env API key path (`checkRateLimit`) with Redis configured | Allowed (synchronous path cannot wait on Redis); DB-backed keys are still limited | — |
 
-Store errors are never swallowed silently.
+Startup fallbacks increment `rate_limit_store_fallback_total{reason}`. Once the
+server starts, Redis request errors follow the configured fail-open or fail-closed
+policy in the table.
 
 ---
 

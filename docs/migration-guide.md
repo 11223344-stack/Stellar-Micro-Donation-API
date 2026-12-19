@@ -1,7 +1,50 @@
-# Database Migration Rollback Guide
+# Database Migration Guide
 
-This guide explains how to roll back a database migration in this project.
-For how migrations are tested, see `docs/migration-testing.md`.
+This guide explains how schema changes are applied and rolled back in this
+project. For how migrations are tested, see `docs/migration-testing.md`.
+
+## The supported workflow
+
+`src/migrations/` is the **only** place schema changes live. Each file is
+named `<NNN>_<description>.js`, exports `up(db)` and `down(db)`, and is
+recorded in the `schema_migrations` table once applied. Three npm scripts
+drive it:
+
+| Command                    | What it does                                           |
+|----------------------------|--------------------------------------------------------|
+| `npm run migrate`          | Apply every pending migration in order                 |
+| `npm run migrate:status`   | List applied and pending migrations                    |
+| `npm run migrate:rollback` | Roll back the most recently applied migration          |
+
+All three open the database at `DB_PATH` (default
+`<DATA_DIR>/stellar_donations.db`, see `src/config/paths.js`), so they always
+migrate the same file the application uses. In the container that is
+`/data/stellar_donations.db`.
+
+To change the schema, add the next numbered file under `src/migrations/`. Do
+not add one-off scripts under `src/scripts/`.
+
+### Retired legacy scripts (#2207)
+
+The old ad hoc scripts (`src/scripts/migrations/`, `addMemoColumn.js`,
+`addRecurringDonationsTable.js`, `addIdempotencyTable.js`) and the
+`migrate:memo` / `migrate:currency` npm aliases have been removed. They
+hard-coded `<repo>/data/stellar_donations.db` and ignored `DB_PATH`, so on a
+deployment with the database elsewhere they silently created and migrated a
+second, empty database.
+
+Every change they made is covered by a numbered migration:
+
+| Legacy script                                  | Numbered migration                                  |
+|------------------------------------------------|-----------------------------------------------------|
+| `addMemoColumn.js` (`transactions.memo`)       | `001_initial_schema.js`                             |
+| `addRecurringDonationsTable.js`                | `001_initial_schema.js`, `010_add_recurring_donation_columns.js` |
+| `addIdempotencyTable.js`                       | `012_add_performance_indexes.js`, `018_idempotency_enhancements.js` |
+| `src/scripts/migrations/*` (incl. `004_add_asset_issuance.js`, `005_add_smart_donation_routing.js`, `006_add_nft_certificates.js`, `addSubscriptionTiers.js`, `addSigningRequired.js`, `addCurrencyColumns.js`) | `064_legacy_script_schema.js` (#2101) |
+
+The numbered migrations use `CREATE ... IF NOT EXISTS` and column checks, so a
+database that already ran a legacy script is left unchanged when you run
+`npm run migrate`.
 
 ## Overview
 
@@ -12,10 +55,8 @@ added index, etc.).
 
 ## Rolling Back the Last Migration
 
-Use the migration runner's rollback support:
-
 ```bash
-node -e "require('./src/utils/migrationRunner').rollbackMigration().then(r => { console.log(r); process.exit(0); })"
+npm run migrate:rollback
 ```
 
 This rolls back the single most-recently-applied migration (the last row in

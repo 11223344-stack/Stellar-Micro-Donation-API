@@ -14,6 +14,7 @@ const router = express.Router();
 const serviceContainer = require('../config/serviceContainer');
 const asyncHandler = require('../utils/asyncHandler');
 const config = require('../config');
+const feeCalculator = require('../utils/feeCalculator');
 const {
   STROOPS_PER_XLM,
   STELLAR_BASE_FEE_STROOPS,
@@ -43,20 +44,34 @@ router.get('/', asyncHandler(async (req, res) => {
 
   const networkStatus = serviceContainer.getNetworkStatusService().getStatus();
 
-  // Prefer the cached fee; fall back to the Stellar baseline constant.
-  const baseFeeStroops = (networkStatus && networkStatus.feeStroops) || STELLAR_BASE_FEE_STROOPS;
-  const baseFeeXLM     = parseFloat((baseFeeStroops / STROOPS_PER_XLM).toFixed(XLM_DECIMAL_PLACES));
+  // Fee selection (percentile from /fee_stats, cached, bounded by a max cap) is
+  // centralised in feeCalculator and computed in integer stroops.
+  const feeSelection = feeCalculator.selectFee({
+    networkStatus,
+    fallbackStroops: STELLAR_BASE_FEE_STROOPS,
+  });
 
-  const feeSource    = (networkStatus && networkStatus.connected) ? 'network_status_cache' : 'fallback_baseline';
+  const baseFeeStroops = feeSelection.feeStroops;
+  const baseFeeXLM     = feeCalculator.stroopsToXLM(baseFeeStroops);
+
+  const feeSource     = feeSelection.source;
   const lastUpdatedAt = (networkStatus && networkStatus.timestamp) || new Date().toISOString();
-  const congestion   = mapCongestion(networkStatus);
+  const congestion    = mapCongestion(networkStatus);
 
-  // Worked example for the public endpoint.
-  const exampleAmount   = FEE_EXAMPLE_AMOUNT_XLM;
-  const platformFee     = parseFloat(Math.max(exampleAmount * platformFeePercent / 100, minimumFeeXLM).toFixed(XLM_DECIMAL_PLACES));
-  const totalCost       = parseFloat((exampleAmount + platformFee + baseFeeXLM).toFixed(XLM_DECIMAL_PLACES));
+  // Worked example for the public endpoint (integer stroops internally).
+  const exampleAmount      = FEE_EXAMPLE_AMOUNT_XLM;
+  const exampleAmountStroops = feeCalculator.xlmToStroops(exampleAmount);
+  const platformFeeStroops = feeCalculator.computePlatformFeeStroops(
+    exampleAmountStroops,
+    platformFeePercent,
+    feeCalculator.xlmToStroops(minimumFeeXLM),
+  );
+  const platformFee        = feeCalculator.stroopsToXLM(platformFeeStroops);
+  const totalCost          = feeCalculator.stroopsToXLM(exampleAmountStroops + platformFeeStroops + baseFeeStroops);
 
-  const minimumTotalFeeXLM = parseFloat((minimumFeeXLM + baseFeeXLM).toFixed(XLM_DECIMAL_PLACES));
+  const minimumTotalFeeXLM = feeCalculator.stroopsToXLM(
+    feeCalculator.xlmToStroops(minimumFeeXLM) + baseFeeStroops,
+  );
 
   res.json({
     application: {
@@ -74,6 +89,10 @@ router.get('/', asyncHandler(async (req, res) => {
       baseFeeStroops,
       baseFeeXLM,
       feeSource,
+      feePercentile: feeSelection.percentile,
+      feeCapStroops: feeSelection.capStroops,
+      feeCapXLM: feeCalculator.stroopsToXLM(feeSelection.capStroops),
+      capped: feeSelection.capped,
       lastUpdatedAt,
       networkCongestion: congestion,
     },

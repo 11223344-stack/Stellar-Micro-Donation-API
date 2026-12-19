@@ -315,10 +315,14 @@ async function cleanupExpiredKeys() {
   }
 }
 
+// Alias kept for callers that prefer the service-oriented name.
+const cleanupExpired = cleanupExpiredKeys;
+
 module.exports = {
   requireIdempotency,
   optionalIdempotency,
   conditionalIdempotency,
   storeIdempotencyResponse,
-  cleanupExpiredKeys
+  cleanupExpiredKeys,
+  cleanupExpired
 };

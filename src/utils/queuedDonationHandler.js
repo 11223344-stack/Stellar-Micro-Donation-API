@@ -4,6 +4,14 @@
  * Handles graceful degradation when Horizon API is unreachable.
  * When the circuit breaker is open, donations are persisted as "queued" and
  * can be processed later when the API becomes available.
+ *
+ * Outage contract (see docs/horizon-outage-behaviour.md):
+ * - Submit paths (POST /donations) never lose a donation when Horizon is
+ *   unavailable, rate-limited (429) or returning 5xx. The donation is stored
+ *   with status "queued" and the API responds 202 Accepted with a
+ *   `Retry-After` header and a body of the shape returned by
+ *   `buildQueuedResponse()`.
+ * - Read paths never queue; they surface 503 + `Retry-After` instead.
  */
 
 'use strict';
@@ -11,6 +19,87 @@
 const Database = require('./database');
 const log = require('./log');
 const { TRANSACTION_STATES } = require('./transactionStateMachine');
+
+/**
+ * Default number of seconds clients should wait before retrying a queued
+ * donation. Kept in sync with the `Retry-After` header emitted by the API.
+ */
+const DEFAULT_RETRY_AFTER_SECONDS = 30;
+
+/**
+ * Determine whether an error represents a Horizon outage that should trigger
+ * queueing rather than a hard failure.
+ *
+ * @param {Error|Object} error
+ * @returns {boolean}
+ */
+function isHorizonOutageError(error) {
+  if (!error) return false;
+
+  const status = error.status || error.statusCode || error.response?.status;
+  if (status === 429 || (typeof status === 'number' && status >= 500)) {
+    return true;
+  }
+
+  const code = error.code || error.name || '';
+  if (
+    code === 'ECONNREFUSED' ||
+    code === 'ECONNRESET' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ENOTFOUND' ||
+    code === 'EAI_AGAIN' ||
+    code === 'ABORT_ERR' ||
+    code === 'TimeoutError'
+  ) {
+    return true;
+  }
+
+  if (error.isCircuitOpen || error.circuitOpen) {
+    return true;
+  }
+
+  const message = String(error.message || '').toLowerCase();
+  return (
+    message.includes('timeout') ||
+    message.includes('timed out') ||
+    message.includes('circuit breaker') ||
+    message.includes('horizon') && message.includes('unavailable')
+  );
+}
+
+/**
+ * Build the API response payload for a queued donation.
+ *
+ * @param {Object} queued - Record returned by createQueuedDonation
+ * @param {string} reason - Why the donation was queued
+ * @returns {{statusCode: number, headers: Object, body: Object}}
+ */
+function buildQueuedResponse(queued, reason = 'Horizon API unreachable') {
+  const retryAfter = Number.isFinite(queued?.retryAfterSeconds)
+    ? queued.retryAfterSeconds
+    : DEFAULT_RETRY_AFTER_SECONDS;
+
+  return {
+    statusCode: 202,
+    headers: {
+      'Retry-After': String(retryAfter),
+    },
+    body: {
+      success: true,
+      queued: true,
+      status: TRANSACTION_STATES.QUEUED,
+      id: queued?.id,
+      donationId: queued?.id,
+      amount: queued?.amount,
+      recipient: queued?.recipient,
+      queuedAt: queued?.queuedAt,
+      retryAfter,
+      message:
+        'Horizon is currently unavailable. Your donation has been queued and will be submitted automatically.',
+      reason,
+    },
+  };
+}
 
 /**
  * Create a queued donation when Horizon is unavailable
@@ -72,7 +161,25 @@ async function createQueuedDonation(donation, reason = 'Horizon API unreachable'
     status: TRANSACTION_STATES.QUEUED,
     amount: queuedDonation.amount,
     recipient: queuedDonation.recipient,
+    queuedAt: queuedDonation.queuedAt,
+    queueAttempts: queuedDonation.queueAttempts,
+    lastQueueError: queuedDonation.lastQueueError,
+    retryAfterSeconds: DEFAULT_RETRY_AFTER_SECONDS,
   };
+}
+
+/**
+ * Queue a donation in response to a Horizon outage and return the API-ready
+ * response (status code, headers and body).
+ *
+ * @param {Object} donation - Partially completed donation record
+ * @param {Error|Object} error - The Horizon error that triggered queueing
+ * @returns {Promise<{statusCode: number, headers: Object, body: Object}>}
+ */
+async function queueDonationForOutage(donation, error) {
+  const reason = error?.message || 'Horizon API unreachable';
+  const queued = await createQueuedDonation(donation, reason);
+  return buildQueuedResponse(queued, reason);
 }
 
 /**
@@ -88,7 +195,25 @@ async function getQueueDepth() {
   return row?.count || 0;
 }
 
+/**
+ * Queue depth summary for health/monitoring endpoints.
+ *
+ * @returns {Promise<{queued: number, retryAfterSeconds: number}>}
+ */
+async function getQueueStatus() {
+  const queued = await getQueueDepth();
+  return {
+    queued,
+    retryAfterSeconds: DEFAULT_RETRY_AFTER_SECONDS,
+  };
+}
+
 module.exports = {
+  DEFAULT_RETRY_AFTER_SECONDS,
+  isHorizonOutageError,
+  buildQueuedResponse,
   createQueuedDonation,
+  queueDonationForOutage,
   getQueueDepth,
+  getQueueStatus,
 };

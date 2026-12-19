@@ -1,0 +1,33 @@
+{
+  "description": "Files under src/ allowed to exceed 600 lines, with their maximum size. Entries may only shrink; see docs/file-size-budget.md (#2201).",
+  "maxLines": 600,
+  "files": {
+    "src/middleware/rateLimiter.js": 762,
+    "src/middleware/rbac.js": 607,
+    "src/models/apiKeys.js": 781,
+    "src/models/transaction.js": 721,
+    "src/routes/admin/featureFlags.js": 697,
+    "src/routes/admin/geoRules.js": 1212,
+    "src/routes/apiKeys.js": 907,
+    "src/routes/campaigns.js": 757,
+    "src/routes/donations/create.js": 756,
+    "src/routes/donations/notes.js": 861,
+    "src/routes/donations/query.js": 1591,
+    "src/routes/stats.js": 766,
+    "src/routes/transactions/core.js": 852,
+    "src/routes/wallets/balance-history.js": 611,
+    "src/services/AuditLogExportService.js": 864,
+    "src/services/AuditLogService.js": 770,
+    "src/services/LeaderboardStatsService.js": 617,
+    "src/services/MockStellarService.js": 715,
+    "src/services/StatsService.js": 828,
+    "src/services/WalletService.js": 614,
+    "src/services/WebhookService.js": 865,
+    "src/services/mock/payments.js": 684,
+    "src/services/stellar/payments.js": 644,
+    "src/utils/featureFlags.js": 610,
+    "src/utils/metrics.js": 759,
+    "src/utils/startupChecks.js": 989,
+    "src/utils/tracing.js": 818
+  }
+}

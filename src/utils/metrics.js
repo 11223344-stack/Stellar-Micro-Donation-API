@@ -691,8 +691,66 @@ const recordDatabaseError = ({ sqliteCode = 'UNKNOWN', category = 'unknown', ope
   dbErrorsTotal.inc({ sqlite_code: sqliteCode, category, operation });
 };
 
+const rateLimitStoreFallbackTotal = new client.Counter({
+  name: 'rate_limit_store_fallback_total',
+  help: 'Transitions to per-process rate-limit counters',
+  labelNames: ['reason'],
+  registers: [registry],
+});
+
+const boundedCacheSize = new client.Gauge({
+  name: 'bounded_cache_entries',
+  help: 'Resident entries in bounded process-local caches',
+  labelNames: ['cache'],
+  registers: [registry],
+});
+
+const apiKeyCacheLookups = new client.Counter({
+  name: 'api_key_cache_lookups_total',
+  help: 'API-key cache lookup outcomes',
+  labelNames: ['result'],
+  registers: [registry],
+});
+
+// ─── SQLite integrity check metrics (#2252) ──────────────────────────────────
+
+/**
+ * Gauge: result of the most recent scheduled `PRAGMA quick_check`.
+ * 1 when the check returned `ok`, 0 when it reported corruption or errored.
+ * @type {client.Gauge}
+ */
+const sqliteIntegrityOk = new client.Gauge({
+  name: 'sqlite_integrity_ok',
+  help: 'Result of the most recent scheduled SQLite PRAGMA quick_check (1 = ok, 0 = failed)',
+  registers: [registry],
+});
+
+/**
+ * Gauge: Unix timestamp (seconds) of the most recent scheduled integrity check.
+ * @type {client.Gauge}
+ */
+const sqliteIntegrityCheckLastRunTimestampSeconds = new client.Gauge({
+  name: 'sqlite_integrity_check_last_run_timestamp_seconds',
+  help: 'Unix timestamp in seconds of the most recent scheduled SQLite integrity check',
+  registers: [registry],
+});
+
+/**
+ * Records the outcome of a scheduled SQLite integrity check.
+ * @param {boolean} ok True when PRAGMA quick_check returned `ok`
+ */
+function recordSqliteIntegrityCheck(ok) {
+  try {
+    sqliteIntegrityOk.set(ok ? 1 : 0);
+    sqliteIntegrityCheckLastRunTimestampSeconds.set(Date.now() / 1000);
+  } catch (_) { /* best-effort */ }
+}
+
 module.exports = {
   webhookEmailNotificationsTotal,
+  boundedCacheSize,
+  apiKeyCacheLookups,
+  rateLimitStoreFallbackTotal,
   sqliteWriterQueueDepth,
   sqliteWriterWaitSeconds,
   registry,
@@ -753,6 +811,10 @@ module.exports = {
   // Database error metrics (#1949)
   dbErrorsTotal,
   recordDatabaseError,
+  // SQLite integrity check metrics (#2252)
+  sqliteIntegrityOk,
+  sqliteIntegrityCheckLastRunTimestampSeconds,
+  recordSqliteIntegrityCheck,
   // Horizon connection pool metrics
   horizonPoolSize,
   horizonPoolHealthyCount,

@@ -45,6 +45,17 @@ class WebhookEmailNotificationService {
     });
   }
 
+  async sendMilestoneNotification({ to, campaignName, milestonePercent, currentAmount, goalAmount }) {
+    if (!this.transporter || !to) return false;
+    await this.transporter.sendMail({
+      from: process.env.SMTP_FROM || process.env.SMTP_USER,
+      to,
+      subject: `${campaignName} reached ${milestonePercent}% of its goal`,
+      text: `${campaignName} has raised ${currentAmount} of ${goalAmount} (${milestonePercent}%).`,
+    });
+    return true;
+  }
+
   /**
    * Initialize notification ledger table for idempotency
    */

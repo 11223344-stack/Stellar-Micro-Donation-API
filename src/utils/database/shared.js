@@ -8,7 +8,7 @@
  * resolving DB_PATH from the environment.
  */
 
-const path = require('path');
+const { getDbPath } = require('../../config/paths');
 const EventEmitter = require('events');
 const { TIMEOUT_DEFAULTS } = require('../timeoutHandler');
 
@@ -63,12 +63,8 @@ const MAX_SLOW_QUERY_ENTRIES = 1000;
 const SLOW_QUERY_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 // Resolve database path from environment or use default
-const getDBPath = () => {
-  if (process.env.DB_PATH) {
-    return process.env.DB_PATH;
-  }
-  return path.join(__dirname, '../../../data/stellar_donations.db');
-};
+// DATA_DIR / DB_PATH, resolved in src/config/paths.js (#2209)
+const getDBPath = () => getDbPath();
 
 const DB_PATH = getDBPath();
 

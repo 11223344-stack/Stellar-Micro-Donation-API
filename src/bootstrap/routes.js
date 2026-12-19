@@ -37,13 +37,38 @@ const exportsRoutes = require('../routes/exports');
 const v2Routes = require('../routes/v2');
 const { router: federationProtocolRoutes } = require('../routes/federation');
 const { createGraphQLRouter } = require('../graphql/index');
-const { spec, swaggerUiMiddleware, swaggerUiSetup } = require('../config/openapi');
+const { mountOpenApiDocs } = require('./openapiDocs');
 const serviceContainer = require('../config/serviceContainer');
 const { createFeeBumpRouter } = require('../routes/admin/feeBump');
 const totpRoutes = require('../routes/admin/totp');
 const changelogRoutes = require('../routes/changelog');
 const env = require('../config/env');
 const priceOracle = require('../services/PriceOracleService');
+
+// ── Auth policy declarations ──────────────────────────────────────────────────
+// Every route mounted by this module must declare an explicit auth policy.
+// The route-table security test (tests/bootstrap/route-security.test.js) walks
+// the assembled Express stack and fails if any route lacks a decision here.
+//
+// Policy values:
+//   'public'      — intentionally unauthenticated
+//   'apiKey'      — requireApiKey
+//   'admin'       — requireApiKey + requireAdmin()
+//   'admin+totp'  — requireApiKey + requireAdmin() + requireAdminTOTP()
+//
+// `permission` is the RBAC permission required (when applicable).
+const AUTH_POLICIES = {
+  public:     { policy: 'public',     middleware: [] },
+  apiKey:     { policy: 'apiKey',     middleware: [requireApiKey] },
+  admin:      { policy: 'admin',      middleware: [requireApiKey, rbac.requireAdmin()] },
+  adminTotp:  { policy: 'admin+totp', middleware: [requireApiKey, rbac.requireAdmin(), requireAdminTOTP()] },
+};
+
+// Contract routes are feature-flagged off by default (see docs/adr/ for the
+// Soroban scope decision). When enabled they require admin auth.
+const CONTRACTS_FEATURE_FLAG = 'ENABLE_CONTRACTS_ROUTES';
+const contractsRoutesEnabled = () => env.readEnv(CONTRACTS_FEATURE_FLAG) === true;
+=======
 
 // ── Versioned API v1 routes ────────────────────────────────────────────────────
 const V1_ROUTES = [
@@ -71,7 +96,7 @@ const V1_ROUTES = [
   ['/auth',                           require('../routes/auth')],
   ['/docs',                           require('../routes/docs')],
   ['/transactions',                   require('../routes/transactions')],
-  ['/contracts',                      require('../routes/contracts')],
+  // /contracts is mounted conditionally below (feature-flagged, default off).
   ['/claimable-balances',             require('../routes/claimableBalances')],
   ['/liquidity-pools',                require('../routes/liquidity-pools')],
   ['/channels',                       require('../routes/channels')],
@@ -343,6 +368,12 @@ function mountRoutes(app, services = {}) {
   // Network routes require separate injection
   apiV1.use('/network', networkRoutes);
 
+  // Contract routes (Soroban) — feature-flagged, default off. When enabled,
+  // every contract route requires admin auth (see AUTH_POLICIES.admin).
+  if (contractsRoutesEnabled()) {
+    apiV1.use('/contracts', ...AUTH_POLICIES.admin.middleware, require('../routes/contracts'));
+  }
+
   // Corporate matching member endpoints (admin + v2 routers live in the same module)
   apiV1.use('/corporate-matching', corporateMatchingRoutes);
 
@@ -403,31 +434,14 @@ function mountRoutes(app, services = {}) {
     app.use('/graphql', createGraphQLRouter());
   });
 
+  // ── OpenAPI / Swagger UI (Issue #634, #740, #2117) ───────────────────────
+  mountOptional('OpenAPI / Swagger UI', () => mountOpenApiDocs(app, requireApiKey));
+
   // ── Deprecation redirects for unversioned paths (Issues #738, #1802, #1803) ──
   app.use((req, res, next) => {
     const matchesLegacy = UNVERSIONED_PATHS.some(p => req.path === p || req.path.startsWith(p + '/'));
     if (!matchesLegacy) return next();
     return legacyRedirect(req, res);
-  });
-
-  // ── OpenAPI / Swagger UI (Issue #634, #740, #2117) ───────────────────────
-  // Outside production the docs are always served. In production they are off
-  // unless API_DOCS_PUBLIC=true, and then every docs route requires an API key:
-  // the spec describes the /admin surface and must not be readable anonymously.
-  mountOptional('OpenAPI / Swagger UI', () => {
-    const isProduction = process.env.NODE_ENV === 'production';
-    if (isProduction && env.readEnv('API_DOCS_PUBLIC') !== true) {
-      log.info('ROUTES', 'OpenAPI / Swagger UI disabled in production (set API_DOCS_PUBLIC=true to serve it behind an API key)');
-      return;
-    }
-    const docsAuth = isProduction ? [requireApiKey] : [];
-    const serveSpec = (req, res) => res.json(spec);
-    app.use('/api/docs', ...docsAuth, swaggerUiMiddleware, swaggerUiSetup);
-    app.get('/api/openapi.json', ...docsAuth, serveSpec);
-    if (!isProduction) {
-      app.use('/docs', swaggerUiMiddleware, swaggerUiSetup);
-      app.get('/openapi.json', serveSpec);
-    }
   });
 
   // ── Health, probe and observability endpoints ─────────────────────────────
@@ -508,4 +522,7 @@ module.exports = {
   LEGACY_SUNSET,
   legacyRedirect,
   getLegacyPathMetrics,
+  AUTH_POLICIES,
+  CONTRACTS_FEATURE_FLAG,
+  contractsRoutesEnabled,
 };

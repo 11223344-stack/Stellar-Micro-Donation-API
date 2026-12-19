@@ -11,7 +11,7 @@
 
 const helmet = require('helmet');
 const { createCorsMiddleware } = require('../middleware/cors');
-const { createPathBasedCspMiddleware, cspReportRouter } = require('../middleware/csp');
+const { createCspMiddleware, cspReportRouter } = require('../middleware/csp');
 const { payloadSizeLimiter, ENDPOINT_LIMITS } = require('../middleware/payloadSizeLimiter');
 const { responseFormatterMiddleware } = require('../utils/responseFormatter');
 const requestId = require('../middleware/requestId');
@@ -141,7 +141,7 @@ function applyMiddleware(app) {
   app.use(responseFormatterMiddleware());
 
   // ─── Security headers ────────────────────────────────────────────────────────
-  // contentSecurityPolicy disabled here — owned by createPathBasedCspMiddleware below
+  // contentSecurityPolicy disabled here — owned by createCspMiddleware below
   app.use(helmet({
     contentSecurityPolicy: false,
     frameguard: { action: 'deny' },
@@ -156,7 +156,7 @@ function applyMiddleware(app) {
   app.use(createCorsMiddleware());
 
   // ─── CSP: strict for API routes, relaxed for Swagger UI (Issue #757) ─────────
-  app.use(createPathBasedCspMiddleware());
+  app.use(createCspMiddleware());
   app.use(cspReportRouter);
 
   // ─── Early security — before body parsers ────────────────────────────────────

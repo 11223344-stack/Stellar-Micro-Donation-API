@@ -1,5 +1,4 @@
 'use strict';
-const { bestEffort } = require('../utils/bestEffort');
 
 /**
  * Per-API-key rate limiting.
@@ -58,35 +57,11 @@ function enforceKeyLimit(result, limit, res, next) {
   return next();
 }
 
-/**
- * Synchronous per-key rate-limit check used by the legacy-API-key path in
- * rbac.js, which consumes the result inline (no await). Delegates to the
- * configured store and normalises the shape to include `limit`.
- *
- * The default in-memory store returns synchronously. If an async store (e.g.
- * Redis) is configured, this synchronous entry point cannot block on it, so it
- * fails open (allows the request) rather than throwing in the auth path — the
- * async `perKeyRateLimit` middleware still enforces limits for DB-backed keys.
- *
- * @param {string} key
- * @param {number} [limit] request ceiling; defaults to the module constant
- * @param {number} [windowSeconds] window length in seconds; defaults to the module constant
- * @returns {{ allowed: boolean, limit: number, remaining: number, resetAt: number }}
- */
+/** Return the legacy-key quota result, awaiting Redis when the shared store is asynchronous. */
 function checkRateLimit(key, limit = DEFAULT_RATE_LIMIT, windowSeconds = DEFAULT_WINDOW_SECONDS) {
   const result = getStore().incrementAndCheck(KEY_PREFIX + key, limit, windowSeconds);
-  if (result && typeof result.then === 'function') {
-    // Async store (Redis): this synchronous path cannot wait for it. Fail open
-    // and swallow the eventual result; the store logs its own errors.
-    result.catch(bestEffort('src/middleware/perKeyRateLimit.js:66'));
-    return { allowed: true, limit, remaining: limit, resetAt: Date.now() + windowSeconds * 1000 };
-  }
-  return {
-    allowed: result.allowed,
-    limit,
-    remaining: result.remaining,
-    resetAt: result.resetAt,
-  };
+  const withLimit = ({ allowed, remaining, resetAt }) => ({ allowed, limit, remaining, resetAt });
+  return result && typeof result.then === 'function' ? result.then(withLimit) : withLimit(result);
 }
 
 /** Clear in-memory counters (tests). No-op for shared stores. */

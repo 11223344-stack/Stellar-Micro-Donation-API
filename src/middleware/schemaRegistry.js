@@ -8,6 +8,7 @@
  * the same rules shared across the application.
  */
 
+// cache-bound: schemas registered by application modules.
 const schemaRegistry = new Map();
 
 /**

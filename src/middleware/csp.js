@@ -53,7 +53,7 @@ function buildCspValue(nonce, reportUri) {
 function buildSwaggerCspValue(reportUri) {
   return [
     "default-src 'self'",
-    "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+    "script-src 'self' 'unsafe-inline'",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data:",
     "font-src 'self'",
@@ -132,7 +132,7 @@ function createPathBasedCspMiddleware(options = {}) {
   const swaggerCsp = createSwaggerCspMiddleware(options);
 
   return function pathBasedCspMiddleware(req, res, next) {
-    if (req.path.startsWith('/docs') || req.path.startsWith('/api/docs')) {
+    if (/^\/(?:api\/)?docs(?:\/|$)/i.test(req.path)) {
       return swaggerCsp(req, res, next);
     }
     return strictCsp(req, res, next);
@@ -145,12 +145,32 @@ function createPathBasedCspMiddleware(options = {}) {
  */
 const cspReportRouter = express.Router();
 
+// Keep reports bounded by client and time window. This endpoint intentionally
+// accepts anonymous browser reports, so never retain caller-controlled bodies.
+const cspReportBuckets = new Map();
+const CSP_REPORT_LIMIT = 30;
+const CSP_REPORT_WINDOW_MS = 60_000;
+const CSP_REPORT_MAX_CLIENTS = 10_000;
+
 cspReportRouter.post(
   '/csp-report',
-  express.json({ type: ['application/json', 'application/csp-report'] }),
+  express.json({ type: ['application/json', 'application/csp-report'], limit: '8kb' }),
   (req, res) => {
+    const now = Date.now();
+    const client = req.ip || req.socket.remoteAddress || 'unknown';
+    let bucket = cspReportBuckets.get(client);
+    if (!bucket || bucket.resetAt <= now) {
+      if (cspReportBuckets.size >= CSP_REPORT_MAX_CLIENTS) cspReportBuckets.clear();
+      bucket = { count: 0, resetAt: now + CSP_REPORT_WINDOW_MS };
+      cspReportBuckets.set(client, bucket);
+    }
+    bucket.count += 1;
+    if (bucket.count > CSP_REPORT_LIMIT) return res.status(429).end();
     const report = req.body && (req.body['csp-report'] || req.body);
-    log.warn('CSP', 'Violation report received', { report });
+    const directive = report && (report['effective-directive'] || report['violated-directive']);
+    log.info('CSP', 'Violation report received', {
+      directive: typeof directive === 'string' ? directive.slice(0, 128) : undefined,
+    });
     res.status(204).end();
   }
 );

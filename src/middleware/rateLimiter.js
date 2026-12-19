@@ -15,16 +15,10 @@ const { calculateRetryAfter } = require('./rateLimitHeaders');
 const { ExpressRateLimitStore } = require('../services/rateLimitStores');
 
 let expressRateLimit;
-let MemoryStore;
 try {
   expressRateLimit = require('express-rate-limit');
-  // Use the in-memory store explicitly so hot read paths (e.g. list-donations)
-  // never perform a per-request DB/Redis round-trip for quota lookups.
-  MemoryStore = require('express-rate-limit').MemoryStore;
 } catch (error) {
-  // Graceful fallback for environments missing the express-rate-limit dependency
   expressRateLimit = null;
-  MemoryStore = undefined;
 }
 
 /**
@@ -296,7 +290,7 @@ const bulkImportRateLimiter = rateLimit({
  * Donations List Limiter (Hot Read Path)
  * Intent: Protect the most frequent read endpoint (GET /donations) without adding
  * per-request latency. This limiter must stay cheap:
- * 1. Store: in-memory (MemoryStore) - no DB/Redis hit per request.
+ * 1. Store: shared rate-limit backend, using the listDonations namespace.
  * 2. Key: req.apiKey?.id || req.ip - no synchronous DB lookups.
  * 3. Threshold: generous (300 req/min) since this is a read path.
  */
@@ -307,7 +301,7 @@ const listDonationsRateLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: true,
   validate: false,
-  ...(MemoryStore ? { store: new MemoryStore() } : {}),
+  storePrefix: 'listDonations',
   skip: () => process.env.NODE_ENV === 'test',
   handler: (req, res) => {
     res.set('Retry-After', calculateRetryAfter(req.rateLimit?.resetTime));
@@ -330,6 +324,7 @@ const listDonationsRateLimiter = rateLimit({
 function createRateLimiter(options = {}) {
   const limit = options.limit || options.max || 10;
   return rateLimit({
+    storePrefix: options.storePrefix,
     windowMs: options.windowMs || 60000,
     max: limit,
     standardHeaders: false, // Disable standard headers for tests

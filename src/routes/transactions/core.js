@@ -148,6 +148,34 @@ const asyncHandler = require('../../utils/asyncHandler');
 const { validateDateRange } = require('../../middleware/validation');
 const { toStroops } = require('../../utils/money');
 
+/**
+ * Parse a monetary amount query parameter into stroops.
+ * Rejects non-numeric, negative, infinite, or over-precise (>7 decimals) values.
+ * Returns { stroops } on success or { error } describing the problem.
+ */
+function parseAmountToStroops(raw) {
+  if (typeof raw !== 'string') {
+    return { error: 'must be a numeric amount' };
+  }
+  const trimmed = raw.trim();
+  if (!/^\d+(\.\d+)?$/.test(trimmed)) {
+    return { error: 'must be a non-negative number with at most 7 decimal places' };
+  }
+  const [, decimals = ''] = trimmed.split('.');
+  if (decimals.length > 7) {
+    return { error: 'must have at most 7 decimal places' };
+  }
+  const numeric = Number(trimmed);
+  if (!Number.isFinite(numeric)) {
+    return { error: 'must be a finite number' };
+  }
+  try {
+    return { stroops: toStroops(trimmed) };
+  } catch (err) {
+    return { error: 'must be a valid amount' };
+  }
+}
+
 const multiSigService = new MultiSigService(serviceContainer.getStellarService());
 
 /**
@@ -219,16 +247,16 @@ const transactionListQuerySchema = validateSchema({
         type: 'string',
         required: false,
         validate: (value) => {
-          const n = parseFloat(value);
-          return !isNaN(n) && n >= 0 ? true : 'amountMin must be a non-negative number';
+          const { error } = parseAmountToStroops(value);
+          return error ? `amountMin ${error}` : true;
         },
       },
       amountMax: {
         type: 'string',
         required: false,
         validate: (value) => {
-          const n = parseFloat(value);
-          return !isNaN(n) && n >= 0 ? true : 'amountMax must be a non-negative number';
+          const { error } = parseAmountToStroops(value);
+          return error ? `amountMax ${error}` : true;
         },
       },
       status: {
@@ -318,8 +346,33 @@ router.get('/', checkPermission(PERMISSIONS.TRANSACTIONS_READ), transactionListQ
       dateFrom, dateTo, status, memoContains, sort, filterMode,
     } = req.query;
 
+    // Parse and validate amount filters into stroops (exact integer arithmetic)
+    const amountErrors = [];
+    let amountMinStroops;
+    let amountMaxStroops;
+
+    if (amountMin != null) {
+      const parsed = parseAmountToStroops(amountMin);
+      if (parsed.error) {
+        amountErrors.push({ field: 'amountMin', code: 'VALIDATION_ERROR', message: `amountMin ${parsed.error}` });
+      } else {
+        amountMinStroops = parsed.stroops;
+      }
+    }
+    if (amountMax != null) {
+      const parsed = parseAmountToStroops(amountMax);
+      if (parsed.error) {
+        amountErrors.push({ field: 'amountMax', code: 'VALIDATION_ERROR', message: `amountMax ${parsed.error}` });
+      } else {
+        amountMaxStroops = parsed.stroops;
+      }
+    }
+    if (amountErrors.length > 0) {
+      return res.status(400).json(buildErrorResponse(amountErrors));
+    }
+
     // Validate amountMin <= amountMax when both provided
-    if (amountMin != null && amountMax != null && toStroops(amountMin) > toStroops(amountMax)) {
+    if (amountMinStroops != null && amountMaxStroops != null && amountMinStroops > amountMaxStroops) {
       return res.status(400).json(
         buildErrorResponse([{ code: 'INVALID_AMOUNT_RANGE', message: 'amountMin must not exceed amountMax' }])
       );
@@ -330,8 +383,8 @@ router.get('/', checkPermission(PERMISSIONS.TRANSACTIONS_READ), transactionListQ
       toAddress: toAddress || undefined,
       senderPublicKey: senderPublicKey || undefined,
       recipientPublicKey: recipientPublicKey || undefined,
-      amountMin: amountMin != null ? amountMin : undefined,
-      amountMax: amountMax != null ? amountMax : undefined,
+      amountMin: amountMinStroops != null ? amountMinStroops : undefined,
+      amountMax: amountMaxStroops != null ? amountMaxStroops : undefined,
       startDate: startDate || undefined,
       endDate: endDate || undefined,
       dateFrom: dateFrom || undefined,
@@ -773,11 +826,23 @@ router.get(
  */
 router.get('/stream', (req, res) => {
   const apiKey = req.headers['x-api-key'] || 'anonymous';
+
+  let minAmountStroops = null;
+  if (req.query.minAmount !== undefined) {
+    const parsed = parseAmountToStroops(req.query.minAmount);
+    if (parsed.error) {
+      return res.status(400).json(
+        buildErrorResponse([{ field: 'minAmount', code: 'VALIDATION_ERROR', message: `minAmount ${parsed.error}` }])
+      );
+    }
+    minAmountStroops = parsed.stroops;
+  }
+
   const filters = {
     walletAddress: req.query.walletAddress || null,
     campaignId: req.query.campaignId || null,
     status: req.query.status || null,
-    minAmount: req.query.minAmount !== undefined ? parseFloat(req.query.minAmount) : null,
+    minAmount: minAmountStroops,
   };
 
   const { added, limitExceeded, globalLimit } = sseManager.addClient(apiKey, res, filters);
