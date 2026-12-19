@@ -20,6 +20,8 @@
 'use strict';
 
 const { AsyncLocalStorage } = require('async_hooks');
+const fs = require('fs');
+const path = require('path');
 
 const txStorage = new AsyncLocalStorage();
 
@@ -142,12 +144,135 @@ function runInTransaction(ctx, fn) {
   return txStorage.run(ctx, fn);
 }
 
+/**
+ * Run a statement against a connection, supporting both promise-based and
+ * callback-based sqlite3 wrappers.
+ *
+ * @param {object} db
+ * @param {string} sql
+ * @param {Array} [params]
+ * @returns {Promise<Array>} rows (for statements that return rows)
+ */
+function runStatement(db, sql, params = []) {
+  return new Promise((resolve, reject) => {
+    if (typeof db.all === 'function') {
+      const maybe = db.all(sql, params, (err, rows) => {
+        if (err) return reject(err);
+        resolve(rows || []);
+      });
+      if (maybe && typeof maybe.then === 'function') {
+        maybe.then((rows) => resolve(rows || []), reject);
+      }
+      return;
+    }
+    if (typeof db.run === 'function') {
+      const maybe = db.run(sql, params, function onRun(err) {
+        if (err) return reject(err);
+        resolve([]);
+      });
+      if (maybe && typeof maybe.then === 'function') {
+        maybe.then(() => resolve([]), reject);
+      }
+      return;
+    }
+    reject(new Error('Writer connection does not support statement execution'));
+  });
+}
+
+/**
+ * Produce a consistent snapshot of the live database at `destPath` using the
+ * single writer connection, then verify it with PRAGMA integrity_check.
+ *
+ * The snapshot is created with `VACUUM INTO`, which reads through the writer
+ * connection (so WAL commits are included) and writes a compact, consistent
+ * copy. The writer queue lease is held only for the snapshot itself; the
+ * integrity check runs afterwards on the snapshot file.
+ *
+ * @param {string} destPath - Absolute path for the snapshot file (must not exist).
+ * @param {object} [options]
+ * @param {object} [options.db] - Writer connection; defaults to the shared one.
+ * @param {function(): object} [options.getDb] - Lazy accessor for the writer connection.
+ * @returns {Promise<{ok: boolean, result: string}>}
+ */
+async function createSnapshot(destPath, options = {}) {
+  if (!destPath) throw new Error('createSnapshot requires a destination path');
+
+  const resolveDb = () => {
+    if (options.db) return options.db;
+    if (typeof options.getDb === 'function') return options.getDb();
+    // Lazy require avoids a circular dependency with database.js.
+    const database = require('./database');
+    if (typeof database.getWriterConnection === 'function') return database.getWriterConnection();
+    if (typeof database.getWriterDb === 'function') return database.getWriterDb();
+    if (database.writerDb) return database.writerDb;
+    if (database.db) return database.db;
+    throw new Error('No writer connection available for snapshot');
+  };
+
+  const lease = await writerQueue.acquire();
+  try {
+    const db = resolveDb();
+    if (!db) throw new Error('No writer connection available for snapshot');
+
+    // VACUUM INTO fails if the target exists; make sure it does not.
+    try { fs.unlinkSync(destPath); } catch (_) { /* not present */ }
+
+    // VACUUM INTO does not accept bound parameters in all SQLite builds, so
+    // inline the path with proper escaping.
+    const escaped = String(destPath).replace(/'/g, "''");
+    await runStatement(db, `VACUUM INTO '${escaped}'`);
+  } finally {
+    lease.release();
+  }
+
+  // Verify the snapshot on its own connection so the writer is not blocked.
+  const result = await verifySnapshot(destPath);
+  return { ok: result === 'ok', result };
+}
+
+/**
+ * Run PRAGMA integrity_check against a database file on a dedicated connection.
+ *
+ * @param {string} filePath
+ * @returns {Promise<string>} 'ok' when healthy, otherwise the error report.
+ */
+function verifySnapshot(filePath) {
+  return new Promise((resolve, reject) => {
+    let sqlite3;
+    try {
+      sqlite3 = require('sqlite3');
+    } catch (err) {
+      return reject(err);
+    }
+
+    const db = new sqlite3.Database(filePath, sqlite3.OPEN_READONLY, (openErr) => {
+      if (openErr) return reject(openErr);
+      db.all('PRAGMA integrity_check', (err, rows) => {
+        const finish = (value) => {
+          db.close(() => resolve(value));
+        };
+        if (err) {
+          db.close(() => reject(err));
+          return;
+        }
+        const messages = (rows || []).map((row) => {
+          const values = Object.values(row || {});
+          return values.length ? String(values[0]) : '';
+        }).filter(Boolean);
+        finish(messages.length ? messages.join('; ') : 'ok');
+      });
+    });
+  });
+}
+
 module.exports = {
   isWriteStatement,
   writerQueue,
   setWaitObserver,
   currentTransaction,
   runInTransaction,
+  createSnapshot,
+  verifySnapshot,
   getWriterStats: () => writerQueue.getStats(),
   WriterQueue,
 };

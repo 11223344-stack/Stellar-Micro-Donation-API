@@ -227,7 +227,11 @@ async function validateApiKey(rawKey) {
   }
 
   const row = await db.get(
-    `SELECT * FROM api_keys WHERE key_hash = ?`,
+    `SELECT id, key_prefix, name, role, scopes, status, metadata,
+            grace_period_days, created_at, expires_at, signing_required,
+            key_secret, allowed_ips, monthly_quota, quota_used, quota_reset_at,
+            notification_email, rate_limit_per_minute
+     FROM api_keys WHERE key_hash = ?`,
     [keyHash]
   );
 
@@ -296,7 +300,10 @@ const validateKey = validateApiKey;
  */
 async function listApiKeys(filters = {}) {
   await initializeApiKeysTable();
-  let sql = 'SELECT * FROM api_keys WHERE 1=1';
+  let sql = `SELECT id, key_prefix, name, role, scopes, status, last_used_at,
+                    created_at, expires_at, deprecated_at, revoked_at,
+                    notification_email
+             FROM api_keys WHERE 1=1`;
   const params = [];
   if (filters.status) { sql += ' AND status = ?'; params.push(filters.status); }
   if (filters.role) { sql += ' AND role = ?'; params.push(filters.role); }
@@ -328,7 +335,13 @@ async function listApiKeys(filters = {}) {
  */
 async function getApiKeyById(id) {
   await initializeApiKeysTable();
-  const row = await db.get('SELECT * FROM api_keys WHERE id = ?', [id]);
+  const row = await db.get(
+    `SELECT id, key_prefix, name, role, scopes, status, last_used_at,
+            created_at, expires_at, deprecated_at, revoked_at,
+            notification_email, rate_limit_per_minute
+     FROM api_keys WHERE id = ?`,
+    [id]
+  );
   if (!row) return null;
 
   return {
@@ -456,7 +469,12 @@ async function cleanupOldKeys(retentionDays = 90) {
 async function rotateApiKey(oldKeyId, { gracePeriodDays = 30 } = {}) {
   await initializeApiKeysTable();
 
-  const oldRow = await db.get(`SELECT * FROM api_keys WHERE id = ?`, [oldKeyId]);
+  const oldRow = await db.get(
+    `SELECT id, key_hash, name, role, status, created_by, metadata, scopes,
+            notification_email
+     FROM api_keys WHERE id = ?`,
+    [oldKeyId]
+  );
   if (!oldRow) return null;
   if (oldRow.status === API_KEY_STATUS.REVOKED) return null;
 

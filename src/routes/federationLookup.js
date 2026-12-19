@@ -29,6 +29,16 @@ const _forwardCache = new Map();
 
 /** Reverse cache: publicKey → { result, expiresAt } */
 const _reverseCache = new Map();
+const MAX_CACHE_ENTRIES = Number.parseInt(process.env.FEDERATION_CACHE_MAX_ENTRIES, 10) || 1000;
+
+function cacheSet(cache, key, value) {
+  const now = Date.now();
+  for (const [entryKey, entry] of cache) {
+    if (entry.expiresAt <= now) cache.delete(entryKey);
+  }
+  while (cache.size >= MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value);
+  cache.set(key, value);
+}
 
 /**
  * Resolve a federation address with TTL caching.
@@ -56,7 +66,7 @@ async function resolveFederationAddress(address, _resolverFn) {
     throw new Error(`Federation address not found: "${address}"`);
   }
 
-  _forwardCache.set(address, { result, expiresAt: Date.now() + CACHE_TTL_MS });
+  cacheSet(_forwardCache, address, { result, expiresAt: Date.now() + CACHE_TTL_MS });
   return result;
 }
 
@@ -157,7 +167,7 @@ router.get('/reverse', asyncHandler(async (req, res) => {
       memo: result.memo || null,
     };
 
-    _reverseCache.set(publicKey, { result: data, expiresAt: Date.now() + CACHE_TTL_MS });
+    cacheSet(_reverseCache, publicKey, { result: data, expiresAt: Date.now() + CACHE_TTL_MS });
     return res.json({ success: true, data, cached: false });
   } catch (error) {
     const msg = error.message || String(error);

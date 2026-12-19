@@ -95,6 +95,14 @@ class RetentionService {
     return process.env.RETENTION_DRY_RUN === 'true';
   }
 
+  getStatus() {
+    return {
+      running: Boolean(this._timer),
+      dryRun: this.dryRun,
+      schedule: process.env.RETENTION_SCHEDULE_CRON || '02:00',
+    };
+  }
+
   /**
    * Anonymise donation (transaction) records older than RETENTION_DONATIONS_DAYS.
    * Replaces memo with a pseudonymous hash. Returns 0 immediately if period is 0.

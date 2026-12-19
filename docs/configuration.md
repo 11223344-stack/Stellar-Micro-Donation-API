@@ -188,13 +188,15 @@ npm run config:check      # what CI runs: schema covers src/, generated files ar
 | Variable | Type | Default | Required? | Effect |
 |---|---|---|---|---|
 | `AUDIT_LOG_RETENTION_DAYS` | integer | `90` | no | Number of days to retain audit log entries before they are purged |
+| `DATA_DIR` | string | `./data` | no | Writable directory that holds the database, backups, exports and abuse data (#2209). Relative to the project root; set to `/data` in the container. `DB_PATH`, `BACKUP_DIR`, `EXPORT_DIR`, `ABUSE_DB_PATH` and `MAXMIND_DB_PATH` override individual locations inside it |
 | `DB_ACQUIRE_TIMEOUT` | integer | `10000` | no | Milliseconds to wait for an available pool connection before failing |
-| `DB_PATH` | string | `./donations.db` | no | File path to the SQLite database (relative to project root) |
+| `DB_PATH` | string | — | no | File path to the SQLite database (relative to project root). Defaults to `<DATA_DIR>/stellar_donations.db`; `:memory:` uses an in-memory database |
 | `DB_POOL_MAX` | integer | `10` | no | Maximum number of concurrent SQLite connections |
 | `DB_POOL_MIN` | integer | `1` | no | Minimum number of idle connections kept in the SQLite pool |
 | `DB_POOL_SIZE` | integer | `5` | no | Alias for `DB_POOL_MAX`. Maximum number of concurrent SQLite connections |
 | `DB_QUERY_TIMEOUT_MS` | integer | `5000` | no | Timeout (ms) applied to individual SQL queries |
 | `DB_TYPE` | string | `sqlite` | no | Database driver. Currently only `sqlite` is supported |
+| `EXPORT_DIR` | string | — | no | Directory where generated data exports are written. Defaults to `<DATA_DIR>/exports` |
 | `MIGRATION_LOCK_POLL_INTERVAL_MS` | integer | `500` | no | Polling interval (ms) when waiting for the migration lock |
 | `MIGRATION_LOCK_TIMEOUT_MS` | integer | `30000` | no | Milliseconds to wait for the advisory migration lock before failing |
 | `RETENTION_AUDIT_LOGS_DAYS` | integer | `365` | no | Days before audit-log rows are deleted by the retention job Minimum: 0. |
@@ -352,7 +354,7 @@ npm run config:check      # what CI runs: schema covers src/, generated files ar
 | `GEO_BLOCKED_COUNTRIES` | list (comma-separated) | — | no | Comma-separated ISO 3166-1 alpha-2 country codes whose requests are blocked (e.g. `RU,IR,KP`) |
 | `GEO_STRICT_MODE` | boolean | `true` | no | When the GeoIP database is unavailable or a lookup fails, block () or allow () the request |
 | `GEOIP_DB_PATH` | string | — | no | Deprecated alias for `MAXMIND_DB_PATH`. Read only when `MAXMIND_DB_PATH` is unset **Deprecated** — use `MAXMIND_DB_PATH`. |
-| `MAXMIND_DB_PATH` | string | `./data/GeoLite2-Country.mmdb` | no | Path to the MaxMind GeoLite2-Country binary database file |
+| `MAXMIND_DB_PATH` | string | — | no | Path to the MaxMind GeoLite2-Country binary database file. Defaults to `<DATA_DIR>/GeoLite2-Country.mmdb` |
 
 ---
 
@@ -363,7 +365,7 @@ npm run config:check      # what CI runs: schema covers src/, generated files ar
 | `ABUSE_ANOMALY_THRESHOLD` | number | `0.8` | no | Anomaly score (0–1) above which a request pattern is flagged as anomalous Range: 0–1. |
 | `ABUSE_BLOCK_DURATION_MS` | integer | `86400000` | no | Duration (ms) a flagged IP remains in the suspicious list |
 | `ABUSE_BLOCKLIST_CACHE_TTL_MS` | integer | `10000` | no | How long (ms) each instance caches the `blocked_ips` table. A block created on one instance takes effect on the others within this window Minimum: 0. |
-| `ABUSE_DB_PATH` | string | — | no | Path of a legacy JSON blocklist to import into the `blocked_ips` table on first start (the file is renamed to `*.migrated` afterwards). Defaults to `data/blockedIps.json` in the repository |
+| `ABUSE_DB_PATH` | string | — | no | Path of a legacy JSON blocklist to import into the `blocked_ips` table on first start (the file is renamed to `*.migrated` afterwards). Defaults to `<DATA_DIR>/blockedIps.json` |
 | `ABUSE_PATTERN_THRESHOLD` | integer | `5` | no | Number of repeated suspicious patterns that triggers the pattern-detection signal Minimum: 1. |
 | `ABUSE_SUSPICIOUS_THRESHOLD` | integer | `10` | no | Number of requests within `ABUSE_WINDOW_MS` that triggers the burst-detection signal |
 | `ABUSE_VELOCITY_THRESHOLD` | integer | `30` | no | Requests within `ABUSE_VELOCITY_WINDOW_MS` that trigger the velocity signal Minimum: 1. |
@@ -393,7 +395,7 @@ npm run config:check      # what CI runs: schema covers src/, generated files ar
 | Variable | Type | Default | Required? | Effect |
 |---|---|---|---|---|
 | `AWS_REGION` | string | `us-east-1` | no | AWS region used for S3 backup uploads (and KMS if applicable) |
-| `BACKUP_DIR` | string | `./data/backups` | no | Local directory where encrypted database backup files are written |
+| `BACKUP_DIR` | string | — | no | Local directory where encrypted database backup files are written. Defaults to `<DATA_DIR>/backups` |
 | `BACKUP_INTERVAL_MS` | integer | `86400000` | no | Interval (ms) between automatic backup runs |
 | `BACKUP_S3_BUCKET` | string | — | no | S3 bucket name for off-site backup upload. When unset, backups are local only |
 | `BACKUP_S3_PREFIX` | string | `backups/` | no | Key prefix used when uploading backup files to S3 |

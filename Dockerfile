@@ -42,6 +42,9 @@ RUN mkdir -p /data /tmp && chown -R appuser:appgroup /app /data /tmp
 # Declare writable volumes for read-only root filesystem support
 VOLUME ["/data", "/tmp"]
 
+# All writable state (database, backups, exports, abuse data) lives under DATA_DIR (#2209)
+ENV DATA_DIR=/data
+
 # Switch to non-root user before running application
 USER appuser
 

@@ -22,14 +22,10 @@ const log = require('../utils/log');
 const { v4: uuidv4 } = require('uuid');
 const timerRegistry = require('../utils/timerRegistry');
 const { readEnv } = require('../config/env');
+const { getAbuseDbPath } = require('../config/paths');
 const Database = require('../utils/database');
 const { getRateLimitStore } = require('./rateLimitStores');
 
-/**
- * Default location of the legacy JSON blocklist: `<repo>/data/blockedIps.json`.
- * From src/services/ the repository root is two levels up (#2210).
- */
-const DEFAULT_LEGACY_BLOCKLIST_PATH = path.join(__dirname, '..', '..', 'data', 'blockedIps.json');
 
 /**
  * Where releases before #2210 wrote the file by mistake (three levels up, i.e.
@@ -40,12 +36,13 @@ const PRE_2210_LEGACY_BLOCKLIST_PATH = path.join(__dirname, '..', '..', '..', 'd
 
 /**
  * Resolve the legacy JSON blocklist path: ABUSE_DB_PATH when set, otherwise
- * the repository's data directory.
+ * <DATA_DIR>/blockedIps.json (see src/config/paths.js, #2209).
  * @returns {string} absolute path
  */
+const DEFAULT_LEGACY_BLOCKLIST_PATH = getAbuseDbPath();
+
 function resolveLegacyBlocklistPath() {
-  const configured = readEnv('ABUSE_DB_PATH');
-  return configured ? path.resolve(configured) : DEFAULT_LEGACY_BLOCKLIST_PATH;
+  return getAbuseDbPath();
 }
 
 function isTestEnv() {

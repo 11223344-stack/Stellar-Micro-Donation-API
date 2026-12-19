@@ -22,6 +22,55 @@ const { validateLimit } = require('../utils/pagination');
 const router = express.Router();
 
 /**
+ * Feature flag for Soroban contract routes (issue #2254).
+ * Defaults to off until the Soroban ADR is accepted.
+ */
+function isContractsEnabled() {
+  return String(process.env.CONTRACTS_ROUTES_ENABLED || 'false').toLowerCase() === 'true';
+}
+
+/**
+ * Allowlist of contract ids and function names permitted for invocation (issue #2254).
+ * Configured via CONTRACTS_INVOKE_ALLOWLIST as JSON:
+ *   { "<contractId>": ["methodA", "methodB"], ... }
+ * When unset or empty, no invocation is permitted.
+ */
+function getInvokeAllowlist() {
+  const raw = process.env.CONTRACTS_INVOKE_ALLOWLIST;
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const allowlist = {};
+    for (const [contractId, methods] of Object.entries(parsed)) {
+      if (Array.isArray(methods)) {
+        allowlist[contractId] = methods.filter((m) => typeof m === 'string');
+      }
+    }
+    return allowlist;
+  } catch {
+    return {};
+  }
+}
+
+function isInvokeAllowed(contractId, method) {
+  const allowlist = getInvokeAllowlist();
+  const methods = allowlist[contractId];
+  return Array.isArray(methods) && methods.includes(method);
+}
+
+// Gate all contract routes behind the feature flag.
+router.use((req, res, next) => {
+  if (!isContractsEnabled()) {
+    return res.status(404).json({
+      success: false,
+      error: { code: 'NOT_FOUND', message: 'Contract routes are disabled' },
+    });
+  }
+  return next();
+});
+
+/**
  * POST /contracts/:contractId/invoke
  * Invoke a Soroban smart contract method on-chain.
  * Requires admin role. Logs the invocation for auditability.
@@ -46,6 +95,13 @@ router.post('/:contractId/invoke', requireApiKey, requireAdmin(), payloadSizeLim
     return res.status(400).json({
       success: false,
       error: { code: 'VALIDATION_ERROR', message: 'args must be an array' },
+    });
+  }
+
+  if (!isInvokeAllowed(contractId, method)) {
+    return res.status(403).json({
+      success: false,
+      error: { code: 'FORBIDDEN', message: 'Contract or method is not permitted for invocation' },
     });
   }
 
@@ -139,6 +195,7 @@ router.get('/:contractId/state', requireApiKey, requireAdmin(), asyncHandler(asy
 /**
  * GET /contracts/:id/events
  * Retrieve stored contract events for a given contract ID.
+ * Requires admin role (issue #2253).
  *
  * Query params:
  *   limit (optional) — positive integer, maximum number of events to return (max 100)
@@ -148,7 +205,7 @@ router.get('/:contractId/state', requireApiKey, requireAdmin(), asyncHandler(asy
  *   400 { success: false, error: { code: "INVALID_REQUEST", message: string } }
  *   500 { success: false, error: { code: "FETCH_EVENTS_FAILED", message: string } }
  */
-router.get('/:id/events', asyncHandler(async (req, res) => {
+router.get('/:id/events', requireApiKey, requireAdmin(), asyncHandler(async (req, res) => {
   let limit;
 
   if (req.query.limit !== undefined) {
