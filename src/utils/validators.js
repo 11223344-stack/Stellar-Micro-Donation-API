@@ -16,6 +16,12 @@ const StellarSdk = require('../services/stellar/sdk.js');
 // representable as a Number (no-loss-of-precision).
 const MAX_AMOUNT_XLM = 922337203685.4775;
 
+/** Number of stroops in one XLM. */
+const STROOPS_PER_XLM = 10000000n;
+
+/** Largest amount representable as a signed 64-bit stroop value. */
+const MAX_STROOPS = 9223372036854775807n;
+
 /** Validate a Stellar Ed25519 public key. */
 const isValidStellarPublicKey = (key) => {
   if (typeof key !== 'string') return false;
@@ -69,6 +75,119 @@ const isValidAmount = (amount) => {
   if (num > MAX_AMOUNT_XLM) return false;
 
   return true;
+};
+
+/**
+ * @typedef {object} AmountQueryResult
+ * @prop {boolean} valid - Whether the amount query value is valid
+ * @prop {bigint | null} stroops - Parsed amount in stroops when valid
+ * @prop {string} [error] - Field-level error message when invalid
+ */
+
+/**
+ * Parse an amount query parameter into stroops.
+ *
+ * Enforces that the value is a positive, finite decimal with at most 7
+ * fractional digits and that it fits within signed int64 stroop bounds.
+ * Rejects NaN, Infinity, negative values, exponent notation, and over-precise
+ * values.
+ *
+ * @param {unknown} value - Raw query parameter value
+ * @param {string} [fieldName='amount'] - Field name used in error messages
+ * @returns {AmountQueryResult} Parse result with stroops or field-level error
+ */
+const parseAmountQuery = (value, fieldName = 'amount') => {
+  if (value === undefined || value === null) {
+    return { valid: false, stroops: null, error: `${fieldName} is required` };
+  }
+
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      return { valid: false, stroops: null, error: `${fieldName} must be a finite number` };
+    }
+    value = String(value);
+  }
+
+  if (typeof value !== 'string') {
+    return { valid: false, stroops: null, error: `${fieldName} must be a numeric string` };
+  }
+
+  const trimmed = value.trim();
+  if (trimmed === '') {
+    return { valid: false, stroops: null, error: `${fieldName} must not be empty` };
+  }
+
+  // Reject exponent notation and non-finite spellings explicitly so the error
+  // message is clear rather than a generic format error.
+  if (/^[+-]?(infinity|inf|nan)$/i.test(trimmed)) {
+    return { valid: false, stroops: null, error: `${fieldName} must be a finite number` };
+  }
+
+  if (/^[+-]/.test(trimmed)) {
+    return { valid: false, stroops: null, error: `${fieldName} must be a positive number` };
+  }
+
+  // Require a plain decimal string: integer part plus optional fraction with
+  // at most 7 digits. Rejects exponent notation and over-precise values.
+  // eslint-disable-next-line security/detect-unsafe-regex -- anchored; repeated groups are separated by a literal delimiter, so matching is linear
+  if (!/^\d+(\.\d+)?$/.test(trimmed)) {
+    return { valid: false, stroops: null, error: `${fieldName} must be a valid decimal number` };
+  }
+
+  const [, fraction = ''] = trimmed.split('.');
+  if (fraction.length > 7) {
+    return {
+      valid: false,
+      stroops: null,
+      error: `${fieldName} must have at most 7 decimal places`,
+    };
+  }
+
+  const num = Number(trimmed);
+  if (!Number.isFinite(num)) {
+    return { valid: false, stroops: null, error: `${fieldName} must be a finite number` };
+  }
+
+  if (num <= 0) {
+    return { valid: false, stroops: null, error: `${fieldName} must be greater than 0` };
+  }
+
+  if (num > MAX_AMOUNT_XLM) {
+    return { valid: false, stroops: null, error: `${fieldName} exceeds the maximum supported amount` };
+  }
+
+  const [wholePart, fracPart = ''] = trimmed.split('.');
+  const paddedFraction = fracPart.padEnd(7, '0');
+  let stroops;
+  try {
+    stroops = BigInt(wholePart) * STROOPS_PER_XLM + BigInt(paddedFraction);
+  } catch {
+    return { valid: false, stroops: null, error: `${fieldName} must be a valid decimal number` };
+  }
+
+  if (stroops <= 0n) {
+    return { valid: false, stroops: null, error: `${fieldName} must be greater than 0` };
+  }
+
+  if (stroops > MAX_STROOPS) {
+    return { valid: false, stroops: null, error: `${fieldName} exceeds the maximum supported amount` };
+  }
+
+  return { valid: true, stroops };
+};
+
+/**
+ * Validate an amount query parameter, returning a field-level error message
+ * when invalid.
+ *
+ * @param {unknown} value - Raw query parameter value
+ * @param {string} [fieldName='amount'] - Field name used in error messages
+ * @returns {{ valid: boolean, error?: string }} Validation result
+ */
+const validateAmountQuery = (value, fieldName = 'amount') => {
+  const result = parseAmountQuery(value, fieldName);
+  if (result.valid) return { valid: true };
+  return { valid: false, error: result.error };
 };
 
 /**
@@ -169,6 +288,8 @@ module.exports = {
   isValidStellarPublicKey,
   isValidStellarSecretKey,
   isValidAmount,
+  parseAmountQuery,
+  validateAmountQuery,
   isValidDate,
   isValidDateRange,
   isValidTransactionHash,

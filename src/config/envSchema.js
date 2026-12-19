@@ -75,7 +75,8 @@ const ENV_VARS = [
   { group: G0, name: 'HSTS_INCLUDE_SUBDOMAINS', type: 'boolean', default: true, description: 'Add `includeSubDomains` to Strict-Transport-Security. Sent only when `NODE_ENV=production`' },
   { group: G0, name: 'HSTS_PRELOAD', type: 'boolean', default: false, description: 'Add `preload` to Strict-Transport-Security. Only enable after the domain is submitted to the browser preload list; this applies to all subdomains. Sent only when `NODE_ENV=production`' },
   // #2117: the spec documents the /admin surface, so production only serves it when opted in, and then behind an API key.
-  { group: G0, name: 'API_DOCS_PUBLIC', type: 'boolean', default: false, description: 'Serve Swagger UI and the OpenAPI spec (`/api/docs`, `/api/openapi.json`) when `NODE_ENV=production`. Off by default in production; when enabled there, both routes require a valid API key. Outside production they are always served' },
+  { group: G0, name: 'API_DOCS_MODE', type: 'enum', default: 'public', enum: ['public', 'authenticated', 'disabled'], description: 'OpenAPI exposure: public (admin paths omitted), authenticated, or disabled' },
+  { group: G0, name: 'API_DOCS_PUBLIC', type: 'boolean', default: false, description: 'Legacy production docs setting when API_DOCS_MODE is unset: true maps to authenticated and false maps to disabled' },
 
   // ── Authentication & API Keys ───────────────────────────────────
   { group: G1, name: 'API_KEY_EXPIRED_WINDOW_DAYS', type: 'integer', default: 1, min: 0, description: 'Notify owners of keys that expired within this many days' },
@@ -171,13 +172,15 @@ const ENV_VARS = [
 
   // ── Database ────────────────────────────────────────────────────
   { group: G4, name: 'AUDIT_LOG_RETENTION_DAYS', type: 'integer', default: 90, description: 'Number of days to retain audit log entries before they are purged' },
+  { group: G4, name: 'DATA_DIR', type: 'string', default: './data', description: 'Writable directory that holds the database, backups, exports and abuse data (#2209). Relative to the project root; set to `/data` in the container. `DB_PATH`, `BACKUP_DIR`, `EXPORT_DIR`, `ABUSE_DB_PATH` and `MAXMIND_DB_PATH` override individual locations inside it' },
   { group: G4, name: 'DB_ACQUIRE_TIMEOUT', type: 'integer', default: 10000, description: 'Milliseconds to wait for an available pool connection before failing' },
-  { group: G4, name: 'DB_PATH', type: 'string', default: './donations.db', example: './data/stellar_donations.db', description: 'File path to the SQLite database (relative to project root)' },
+  { group: G4, name: 'DB_PATH', type: 'string', example: './data/stellar_donations.db', description: 'File path to the SQLite database (relative to project root). Defaults to `<DATA_DIR>/stellar_donations.db`; `:memory:` uses an in-memory database' },
   { group: G4, name: 'DB_POOL_MAX', type: 'integer', default: 10, description: 'Maximum number of concurrent SQLite connections' },
   { group: G4, name: 'DB_POOL_MIN', type: 'integer', default: 1, description: 'Minimum number of idle connections kept in the SQLite pool' },
   { group: G4, name: 'DB_POOL_SIZE', type: 'integer', default: 5, description: 'Alias for `DB_POOL_MAX`. Maximum number of concurrent SQLite connections' },
   { group: G4, name: 'DB_QUERY_TIMEOUT_MS', type: 'integer', default: 5000, description: 'Timeout (ms) applied to individual SQL queries' },
   { group: G4, name: 'DB_TYPE', type: 'string', default: 'sqlite', description: 'Database driver. Currently only `sqlite` is supported' },
+  { group: G4, name: 'EXPORT_DIR', type: 'string', description: 'Directory where generated data exports are written. Defaults to `<DATA_DIR>/exports`' },
   { group: G4, name: 'MIGRATION_LOCK_POLL_INTERVAL_MS', type: 'integer', default: 500, description: 'Polling interval (ms) when waiting for the migration lock' },
   { group: G4, name: 'MIGRATION_LOCK_TIMEOUT_MS', type: 'integer', default: 30000, description: 'Milliseconds to wait for the advisory migration lock before failing' },
   { group: G4, name: 'RETENTION_AUDIT_LOGS_DAYS', type: 'integer', default: 365, min: 0, description: 'Days before audit-log rows are deleted by the retention job' },
@@ -225,7 +228,7 @@ const ENV_VARS = [
   { group: G7, name: 'RATE_LIMIT_CLEANUP_INTERVAL_MS', type: 'integer', default: 60000, description: 'Interval (ms) between in-memory store cleanup passes that evict expired windows' },
   { group: G7, name: 'RATE_LIMIT_FAIL_OPEN', type: 'boolean', default: true, description: 'When `RATE_LIMIT_STORE=redis`, controls behaviour on Redis unavailability. `true` = allow requests; `false` = deny requests' },
   { group: G7, name: 'RATE_LIMIT_MAX_REQUESTS', type: 'integer', default: 100, description: 'Alias for `RATE_LIMIT` used in some middleware' },
-  { group: G7, name: 'RATE_LIMIT_STORE', type: 'enum', default: 'memory', enum: ['memory', 'redis'], description: 'Backing store for rate-limit counters: `memory` or `redis`. Use `redis` in multi-instance deployments' },
+  { group: G7, name: 'RATE_LIMIT_STORE', type: 'enum', default: 'memory', enum: ['memory', 'redis'], description: 'Backing store for local rate-limit counters: `memory` or `redis`. Production uses Redis when available' },
   { group: G7, name: 'RATE_LIMIT_WINDOW_MS', type: 'integer', default: 60000, description: 'Rolling window duration (ms) for the global rate limiter' },
   { group: G7, name: 'REDIS_URL', type: 'url', secret: true, description: 'Redis connection URL (e.g. `redis://localhost:6379`). Required when `RATE_LIMIT_STORE=redis`' },
 
@@ -259,9 +262,9 @@ const ENV_VARS = [
   { group: G8, name: 'VELOCITY_WINDOW_SECONDS', type: 'integer', default: 3600, min: 1, description: 'Window (seconds) for donation velocity limits' },
 
   // ── Caching ─────────────────────────────────────────────────────
-  { group: G9, name: 'API_KEY_CACHE_TTL_MS', type: 'integer', default: 30000, min: 0, description: 'TTL (ms) for the API-key validation cache in the apiKey middleware. `0` disables the cache' },
+  { group: G9, name: 'API_KEY_CACHE_TTL_MS', type: 'integer', default: 5000, min: 0, description: 'API-key validation cache TTL in milliseconds, capped at 5000. `0` disables caching' },
   { group: G9, name: 'API_KEY_CACHE_MAX_ENTRIES', type: 'integer', default: 5000, min: 1, description: 'Maximum entries held in the API-key validation cache' },
-  { group: G9, name: 'API_KEY_CACHE_TTL_SECONDS', type: 'integer', default: 60, description: 'TTL (seconds) for the in-memory API key lookup cache' },
+  { group: G9, name: 'API_KEY_CACHE_TTL_SECONDS', type: 'integer', min: 0, description: 'Legacy TTL override in seconds for API-key validation, capped at 5' },
   { group: G9, name: 'CACHE_CLEANUP_INTERVAL_MS', type: 'integer', default: 60000, description: 'Interval (ms) between cache eviction passes' },
   { group: G9, name: 'CACHE_MAX_SIZE', type: 'integer', default: 10000, example: '1000', description: 'Maximum number of entries in the shared in-memory LRU cache' },
   { group: G9, name: 'FEDERATION_CACHE_CLEANUP_INTERVAL_MS', type: 'integer', default: 300000, description: 'Interval (ms) between federation cache cleanup passes' },
@@ -295,12 +298,13 @@ const ENV_VARS = [
   { group: G12, name: 'GEO_BLOCKED_COUNTRIES', type: 'list', description: 'Comma-separated ISO 3166-1 alpha-2 country codes whose requests are blocked (e.g. `RU,IR,KP`)' },
   { group: G12, name: 'GEO_STRICT_MODE', type: 'boolean', default: true, description: 'When the GeoIP database is unavailable or a lookup fails, block () or allow () the request' },
   { group: G12, name: 'GEOIP_DB_PATH', type: 'string', deprecated: 'use `MAXMIND_DB_PATH`', description: 'Deprecated alias for `MAXMIND_DB_PATH`. Read only when `MAXMIND_DB_PATH` is unset' },
-  { group: G12, name: 'MAXMIND_DB_PATH', type: 'string', default: './data/GeoLite2-Country.mmdb', deprecatedAliases: ['GEOIP_DB_PATH'], description: 'Path to the MaxMind GeoLite2-Country binary database file' },
+  { group: G12, name: 'MAXMIND_DB_PATH', type: 'string', deprecatedAliases: ['GEOIP_DB_PATH'], description: 'Path to the MaxMind GeoLite2-Country binary database file. Defaults to `<DATA_DIR>/GeoLite2-Country.mmdb`' },
 
   // ── Abuse Detection ─────────────────────────────────────────────
   { group: G13, name: 'ABUSE_ANOMALY_THRESHOLD', type: 'number', default: 0.8, min: 0, max: 1, description: 'Anomaly score (0–1) above which a request pattern is flagged as anomalous' },
   { group: G13, name: 'ABUSE_BLOCK_DURATION_MS', type: 'integer', default: 86400000, example: '3600000', description: 'Duration (ms) a flagged IP remains in the suspicious list' },
-  { group: G13, name: 'ABUSE_DB_PATH', type: 'string', description: 'Optional path to a persistent SQLite file for abuse-detection tracking. If unset, tracking is in-memory only' },
+  { group: G13, name: 'ABUSE_BLOCKLIST_CACHE_TTL_MS', type: 'integer', default: 10000, min: 0, description: 'How long (ms) each instance caches the `blocked_ips` table. A block created on one instance takes effect on the others within this window' },
+  { group: G13, name: 'ABUSE_DB_PATH', type: 'string', description: 'Path of a legacy JSON blocklist to import into the `blocked_ips` table on first start (the file is renamed to `*.migrated` afterwards). Defaults to `<DATA_DIR>/blockedIps.json`' },
   { group: G13, name: 'ABUSE_PATTERN_THRESHOLD', type: 'integer', default: 5, min: 1, description: 'Number of repeated suspicious patterns that triggers the pattern-detection signal' },
   { group: G13, name: 'ABUSE_SUSPICIOUS_THRESHOLD', type: 'integer', default: 10, example: '100', description: 'Number of requests within `ABUSE_WINDOW_MS` that triggers the burst-detection signal' },
   { group: G13, name: 'ABUSE_VELOCITY_THRESHOLD', type: 'integer', default: 30, min: 1, description: 'Requests within `ABUSE_VELOCITY_WINDOW_MS` that trigger the velocity signal' },
@@ -320,7 +324,7 @@ const ENV_VARS = [
 
   // ── Backup ──────────────────────────────────────────────────────
   { group: G15, name: 'AWS_REGION', type: 'string', default: 'us-east-1', description: 'AWS region used for S3 backup uploads (and KMS if applicable)' },
-  { group: G15, name: 'BACKUP_DIR', type: 'string', default: './data/backups', description: 'Local directory where encrypted database backup files are written' },
+  { group: G15, name: 'BACKUP_DIR', type: 'string', description: 'Local directory where encrypted database backup files are written. Defaults to `<DATA_DIR>/backups`' },
   { group: G15, name: 'BACKUP_INTERVAL_MS', type: 'integer', default: 86400000, example: '3600000', description: 'Interval (ms) between automatic backup runs' },
   { group: G15, name: 'BACKUP_S3_BUCKET', type: 'string', description: 'S3 bucket name for off-site backup upload. When unset, backups are local only' },
   { group: G15, name: 'BACKUP_S3_PREFIX', type: 'string', default: 'backups/', description: 'Key prefix used when uploading backup files to S3' },
@@ -379,6 +383,7 @@ const ENV_VARS = [
   { group: G20, name: 'COMPRESSION_THRESHOLD_BYTES', type: 'integer', default: 1024, description: 'Minimum response size (bytes) before compression is applied' },
   { group: G20, name: 'CSP_REPORT_ONLY', type: 'boolean', default: false, description: 'When `true`, CSP violations are reported but not enforced' },
   { group: G20, name: 'CSP_REPORT_URI', type: 'string', default: '/csp-report', description: 'URI to which CSP violation reports are sent' },
+  { group: G20, name: 'CHANGELOG_JSON_PATH', type: 'string', description: 'Path to the generated machine-readable changelog served by `/changelog`. Defaults to `src/generated/changelog.json`, produced by `npm run changelog:json`' },
   { group: G20, name: 'ENABLE_CHANGELOG_ENDPOINT', type: 'boolean', default: false, description: 'Mount the public `/changelog` endpoint' },
   { group: G20, name: 'FEATURE_FLAGS', type: 'string', description: 'JSON object of feature-flag overrides, e.g. `{"newDonationFlow":true}`. See [docs/feature-flags-runtime.md](./feature-flags-runtime.md)' },
   { group: G20, name: 'FEDERATION_DOMAIN', type: 'string', description: 'Domain used for Stellar federation lookups' },

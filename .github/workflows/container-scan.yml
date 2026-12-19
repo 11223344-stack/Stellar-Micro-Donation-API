@@ -6,12 +6,14 @@ on:
     paths:
       - 'Dockerfile'
       - 'package*.json'
+      - 'src/bootstrap/**'
       - '.github/workflows/container-scan.yml'
   pull_request:
     branches: ["main", "master"]
     paths:
       - 'Dockerfile'
       - 'package*.json'
+      - 'src/bootstrap/**'
       - '.github/workflows/container-scan.yml'
   schedule:
     # Run daily at 2 AM UTC to catch newly-disclosed CVEs in unchanged images
@@ -45,8 +47,25 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      - name: Verify sqlite3 loads in the production image
-        run: docker run --rm stellar-micro-donation-api:${{ github.sha }} node -e "require('sqlite3'); console.log('sqlite3 loaded')"
+      - name: Smoke-test the production container
+        run: |
+          mkdir -p .container-smoke-data
+          chmod 777 .container-smoke-data
+          container_id=$(docker run -d --read-only --tmpfs /tmp --mount type=bind,src="$PWD/.container-smoke-data",dst=/data \
+            -e NODE_ENV=production \
+            -e MOCK_STELLAR=true \
+            -e ENCRYPTION_KEY=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
+            stellar-micro-donation-api:${{ github.sha }})
+          cleanup() { docker logs "$container_id"; docker rm -f "$container_id" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          for attempt in $(seq 1 60); do
+            if docker exec "$container_id" node -e "fetch('http://127.0.0.1:3000/health/ready').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo 'Production container did not become ready within 60 seconds.' >&2
+          exit 1
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:

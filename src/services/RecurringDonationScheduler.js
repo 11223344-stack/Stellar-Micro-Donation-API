@@ -193,7 +193,7 @@ class RecurringDonationScheduler {
    * @returns {Promise<{waited: number, interrupted: number}>}
    */
   async stopGracefully(timeoutMs = 30000) {
-    if (!this.isRunning) return { waited: 0, interrupted: 0 };
+    if (!this.isRunning && this.executingSchedules.size === 0) return { waited: 0, interrupted: 0 };
 
     this._stopInterval();
     this.isRunning = false;

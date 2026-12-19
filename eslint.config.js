@@ -185,6 +185,11 @@ if (localPlugin) {
 
 module.exports = [
   {
+    files: ['src/services/**/*.js', 'src/middleware/**/*.js'],
+    plugins: { caches: { rules: { 'bounded-module-map': require('./eslint-rules/bounded-module-map') } } },
+    rules: { 'caches/bounded-module-map': 'warn' },
+  },
+  {
     // Issue #2086: the legacy route shims are gone — import the canonical
     // routers (routes/donations, routes/wallets, routes/transactions) instead.
     files: ['**/*.js'],

@@ -420,7 +420,7 @@ const attachUserRole = () => {
         req.apiKeyLookedUp = true;
 
         // Validate API key asynchronously without blocking the request
-        validateApiKey(apiKey).then((keyInfo) => {
+        validateApiKey(apiKey).then(async (keyInfo) => {
           if (keyInfo) {
             req.apiKey = keyInfo;
             req.user = {
@@ -467,7 +467,7 @@ const attachUserRole = () => {
             recordLegacyKeyUsage(legacyKeyId);
 
             // Apply the same default rate limit as DB-backed keys
-            const rlResult = checkRateLimit(legacyKeyId, DEFAULT_RATE_LIMIT, DEFAULT_WINDOW_SECONDS);
+            const rlResult = await checkRateLimit(legacyKeyId, DEFAULT_RATE_LIMIT, DEFAULT_WINDOW_SECONDS);
             const rlHeaders = buildRateLimitHeaders(rlResult.limit, rlResult.remaining, Math.ceil(rlResult.resetAt / 1000));
             res.set(rlHeaders);
             res.set('X-API-Key-Legacy', 'true');

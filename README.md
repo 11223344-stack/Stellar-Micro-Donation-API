@@ -1,5 +1,10 @@
 # Stellar Micro-Donation API
 
+## Development container
+
+Open this repository in GitHub Codespaces or VS Code with the Dev Containers extension to get the project’s Node 24 development environment. The container installs dependencies with `npm ci` and forwards port 3000. Configure the required environment variables from `.env.example` before starting the API.
+
+
 [![CI](https://github.com/Manuel1234477/Stellar-Micro-Donation-API/workflows/CI/badge.svg)](https://github.com/Manuel1234477/Stellar-Micro-Donation-API/actions/workflows/ci.yml)
 [![Security Scan](https://github.com/Manuel1234477/Stellar-Micro-Donation-API/workflows/Security%20Scan/badge.svg)](https://github.com/Manuel1234477/Stellar-Micro-Donation-API/actions/workflows/security-scan.yml)
 [![Container Security](https://github.com/Manuel1234477/Stellar-Micro-Donation-API/workflows/Container%20Image%20Vulnerability%20Scan/badge.svg)](https://github.com/Manuel1234477/Stellar-Micro-Donation-API/actions/workflows/container-scan.yml)

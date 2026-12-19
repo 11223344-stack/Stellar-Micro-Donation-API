@@ -34,6 +34,7 @@ const PRICE_SOURCES = {
  * XLM/USDC mid-market price doubles as an XLM/USD rate. Override with
  * XLM_USDC_ASSET ("CODE:ISSUER") to price against a different stablecoin.
  */
+// cache-bound: literal configured issuer list.
 const USDC_ISSUERS = new Map([
   // Issuer addresses are public account IDs, not credentials.
   // eslint-disable-next-line no-secrets/no-secrets
@@ -241,6 +242,62 @@ async function convertToXLM(amount, currency) {
 }
 
 /**
+ * Fetch one rate per requested currency for use across a whole batch.
+ *
+ * Returns a map keyed by lower-cased currency code. Each entry carries the
+ * XLM price of one unit of that currency (i.e. how many XLM 1 unit buys),
+ * together with the metadata needed to persist a quote (quote_currency,
+ * rate, source, timestamp). The underlying rates are fetched at most once
+ * per batch regardless of how many currencies are requested.
+ *
+ * @param {string[]} currencies - e.g. ["USD", "EUR"]
+ * @returns {Promise<{rates: Object<string, {currency: string, rate: number, xlmPrice: number, source: string, fetchedAt: string}>, source: string, fetchedAt: string}>}
+ */
+async function getRatesForCurrencies(currencies) {
+  const normalized = Array.from(
+    new Set((currencies || []).map((c) => String(c).toLowerCase()))
+  ).filter((c) => c && c !== 'xlm');
+
+  if (normalized.length === 0) {
+    return {
+      rates: {},
+      source: cache.source || PRICE_SOURCES.NONE,
+      fetchedAt: new Date(cache.fetchedAt || Date.now()).toISOString(),
+    };
+  }
+
+  const unsupported = normalized.filter((c) => !SUPPORTED_CURRENCIES.includes(c));
+  if (unsupported.length > 0) {
+    throw new Error(
+      `Unsupported currency: ${unsupported.map((c) => c.toUpperCase()).join(', ')}. Supported: XLM, ${SUPPORTED_CURRENCIES.map((c) => c.toUpperCase()).join(', ')}`
+    );
+  }
+
+  const rawRates = await getRates();
+  const fetchedAtIso = new Date(cache.fetchedAt || Date.now()).toISOString();
+  const source = cache.source || PRICE_SOURCES.NONE;
+
+  const rates = {};
+  for (const key of normalized) {
+    const xlmPrice = rawRates[key];
+    if (!xlmPrice || xlmPrice <= 0) {
+      throw new Error(`Invalid rate for ${key.toUpperCase()} (active price source: ${source})`);
+    }
+    rates[key] = {
+      currency: key.toUpperCase(),
+      // XLM per unit of the quote currency
+      rate: 1 / xlmPrice,
+      // Price of 1 XLM in the quote currency
+      xlmPrice,
+      source,
+      fetchedAt: fetchedAtIso,
+    };
+  }
+
+  return { rates, source, fetchedAt: fetchedAtIso };
+}
+
+/**
  * Invalidate the cache (useful for testing).
  */
 function invalidateCache() {
@@ -249,6 +306,7 @@ function invalidateCache() {
 
 module.exports = {
   getRates,
+  getRatesForCurrencies,
   convertToXLM,
   invalidateCache,
   _clearCache: invalidateCache,

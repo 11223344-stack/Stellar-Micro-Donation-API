@@ -352,6 +352,16 @@ async function startServer(app, overrideServices = {}) {
 
       // SHUTDOWN_TIMEOUT is a deprecated alias resolved (with a warning) by readEnv (#2111).
       const timeoutMs = readEnv('SHUTDOWN_TIMEOUT_MS');
+      const shutdownDeadline = Date.now() + timeoutMs;
+
+      // Stop future recurring donations before waiting for HTTP requests to
+      // drain. Existing executions are allowed to finish within the remaining
+      // process shutdown budget.
+      try {
+        recurringDonationScheduler.pause();
+      } catch (err) {
+        log.error('SHUTDOWN', 'Could not pause recurring scheduler', { error: err.message });
+      }
 
       let forcedExit = false;
       // eslint-disable-next-line local/no-bare-timers
@@ -426,6 +436,10 @@ async function startServer(app, overrideServices = {}) {
 
         if (forcedExit) return;
 
+        // Release this process's scheduler leases before closing the database,
+        // allowing a healthy peer to take over immediately after shutdown.
+        await runStep('leader-leases', () => require('../utils/leaderElection').releaseAllLeases());
+
         // 5. Flush pending webhook deliveries
         try {
           if (typeof WebhookService.flushPending === 'function') {
@@ -438,7 +452,8 @@ async function startServer(app, overrideServices = {}) {
 
         // 6. Stop recurring donation scheduler (waits for in-progress Stellar submissions)
         try {
-          const schedulerResult = await recurringDonationScheduler.stopGracefully(timeoutMs);
+          const remainingMs = Math.max(0, shutdownDeadline - Date.now());
+          const schedulerResult = await recurringDonationScheduler.stopGracefully(remainingMs);
           log.info('SHUTDOWN', 'Recurring donation scheduler stopped', {
             waited: schedulerResult?.waited ?? 0,
             interrupted: schedulerResult?.interrupted ?? 0,

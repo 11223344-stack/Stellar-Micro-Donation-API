@@ -5,62 +5,43 @@ const { API_KEY_STATUS } = require('../constants/index');
 let isInitialized = false;
 let initializationPromise = null;
 
-// Single TTL cache for API key validation results (issue #2088).
-// This is the ONLY API-key cache in the codebase; the middleware delegates here.
-// Configurable via API_KEY_CACHE_TTL_SECONDS (default: 5, max: 5).
-// The TTL bounds cross-replica invalidation delay: a revocation performed on one
-// replica is observed by every other replica within API_KEY_CACHE_TTL_SECONDS.
-const MAX_CACHE_TTL_MS = 5 * 1000; // 5 seconds max (cross-replica bound)
-const API_KEY_CACHE_TTL_MS = Math.min(
-  (parseInt(process.env.API_KEY_CACHE_TTL_SECONDS, 10) || 5) * 1000,
-  MAX_CACHE_TTL_MS
-);
+const { createApiKeyCache } = require('../services/ApiKeyCache');
+const { apiKeyCacheLookups } = require('../utils/metrics');
+const { readEnv } = require('../config/env');
 
-// In-memory cache with TTL: Map<keyHash, { value, expiresAt }>
-const keyCache = new Map();
-
-/**
- * Get cached key validation result if not expired
- * @param {string} keyHash - SHA256 hash of the API key
- * @returns {Object|null} Cached key info or null if expired/missing
- */
-function getCachedKey(keyHash) {
-  const entry = keyCache.get(keyHash);
-  if (!entry) return null;
-  
-  if (Date.now() > entry.expiresAt) {
-    keyCache.delete(keyHash);
-    return null;
+let cache;
+function getKeyCache() {
+  if (!cache) {
+    const legacySeconds = readEnv('API_KEY_CACHE_TTL_SECONDS');
+    const ttl = legacySeconds === undefined ? readEnv('API_KEY_CACHE_TTL_MS') : legacySeconds * 1000;
+    cache = createApiKeyCache({
+      maxSize: readEnv('API_KEY_CACHE_MAX_ENTRIES'),
+      ttlMs: Math.min(ttl, 5000),
+      metric: 'api_key_validation',
+    });
   }
-  
-  return entry.value;
+  return cache;
 }
 
-/**
- * Set cached key validation result with TTL
- * @param {string} keyHash - SHA256 hash of the API key
- * @param {Object} value - Key validation result
- */
-function setCachedKey(keyHash, value) {
-  keyCache.set(keyHash, {
-    value,
-    expiresAt: Date.now() + API_KEY_CACHE_TTL_MS,
-  });
+function getCachedKey(keyHash) {
+  const value = getKeyCache().entries.get(keyHash);
+  const valid = value && (value.expiresAt === null || value.expiresAt > Date.now());
+  if (value && !valid) getKeyCache().entries.delete(keyHash);
+  apiKeyCacheLookups.inc({ result: valid ? 'hit' : 'miss' });
+  return valid ? value : null;
 }
 
-/**
- * Immediately invalidate a cached key entry
- * @param {string} keyHash - SHA256 hash of the API key
- */
+function setCachedKey(keyHash, value, readStartedAt = Date.now()) {
+  const currentCache = getKeyCache();
+  if (value) currentCache.entries.set(keyHash, value, currentCache.ttlMs - (Date.now() - readStartedAt));
+}
+
 function invalidateCachedKey(keyHash) {
-  keyCache.delete(keyHash);
+  getKeyCache().invalidate(keyHash);
 }
 
-/**
- * Invalidate all cached keys (used during server shutdown or cache flush)
- */
 function invalidateAllCachedKeys() {
-  keyCache.clear();
+  getKeyCache().invalidate(null);
 }
 
 /**
@@ -226,23 +207,25 @@ async function validateApiKey(rawKey) {
     return cached;
   }
 
+  const revision = getKeyCache().revision;
   const row = await db.get(
-    `SELECT * FROM api_keys WHERE key_hash = ?`,
+    `SELECT id, key_prefix, name, role, scopes, status, metadata,
+            grace_period_days, created_at, expires_at, signing_required,
+            key_secret, allowed_ips, monthly_quota, quota_used, quota_reset_at,
+            notification_email, rate_limit_per_minute
+     FROM api_keys WHERE key_hash = ?`,
     [keyHash]
   );
 
   if (!row) {
-    setCachedKey(keyHash, null);
     return null;
   }
   
   if (row.status === API_KEY_STATUS.REVOKED) {
-    setCachedKey(keyHash, null);
     return null;
   }
   
   if (row.expires_at && row.expires_at < now) {
-    setCachedKey(keyHash, null);
     return null;
   }
 
@@ -279,7 +262,7 @@ async function validateApiKey(rawKey) {
     rateLimitPerMinute: row.rate_limit_per_minute || null,
   };
 
-  setCachedKey(keyHash, result);
+  if (getKeyCache().revision === revision) setCachedKey(keyHash, result, now);
   return result;
 }
 
@@ -296,7 +279,10 @@ const validateKey = validateApiKey;
  */
 async function listApiKeys(filters = {}) {
   await initializeApiKeysTable();
-  let sql = 'SELECT * FROM api_keys WHERE 1=1';
+  let sql = `SELECT id, key_prefix, name, role, scopes, status, last_used_at,
+                    created_at, expires_at, deprecated_at, revoked_at,
+                    notification_email
+             FROM api_keys WHERE 1=1`;
   const params = [];
   if (filters.status) { sql += ' AND status = ?'; params.push(filters.status); }
   if (filters.role) { sql += ' AND role = ?'; params.push(filters.role); }
@@ -328,7 +314,13 @@ async function listApiKeys(filters = {}) {
  */
 async function getApiKeyById(id) {
   await initializeApiKeysTable();
-  const row = await db.get('SELECT * FROM api_keys WHERE id = ?', [id]);
+  const row = await db.get(
+    `SELECT id, key_prefix, name, role, scopes, status, last_used_at,
+            created_at, expires_at, deprecated_at, revoked_at,
+            notification_email, rate_limit_per_minute
+     FROM api_keys WHERE id = ?`,
+    [id]
+  );
   if (!row) return null;
 
   return {
@@ -369,7 +361,7 @@ async function deprecateApiKey(id) {
   
   // Invalidate cache entry immediately
   if (row && result.changes > 0) {
-    invalidateCachedKey(row.key_hash);
+    getKeyCache().publishInvalidation(row.key_hash);
   }
   
   return result.changes > 0;
@@ -395,7 +387,7 @@ async function revokeApiKey(id) {
   
   // Invalidate cache entry immediately
   if (row && result.changes > 0) {
-    invalidateCachedKey(row.key_hash);
+    getKeyCache().publishInvalidation(row.key_hash);
   }
   
   return result.changes > 0;
@@ -423,7 +415,7 @@ async function updateApiKey(id, updates = {}) {
   if (result.changes > 0) {
     // Invalidate so role/scope/IP changes take effect on the next request.
     const row = await db.get('SELECT key_hash FROM api_keys WHERE id = ?', [id]);
-    if (row) invalidateCachedKey(row.key_hash);
+    if (row) getKeyCache().publishInvalidation(row.key_hash);
   }
   return result.changes > 0;
 }
@@ -456,7 +448,12 @@ async function cleanupOldKeys(retentionDays = 90) {
 async function rotateApiKey(oldKeyId, { gracePeriodDays = 30 } = {}) {
   await initializeApiKeysTable();
 
-  const oldRow = await db.get(`SELECT * FROM api_keys WHERE id = ?`, [oldKeyId]);
+  const oldRow = await db.get(
+    `SELECT id, key_hash, name, role, status, created_by, metadata, scopes,
+            notification_email
+     FROM api_keys WHERE id = ?`,
+    [oldKeyId]
+  );
   if (!oldRow) return null;
   if (oldRow.status === API_KEY_STATUS.REVOKED) return null;
 
@@ -477,7 +474,7 @@ async function rotateApiKey(oldKeyId, { gracePeriodDays = 30 } = {}) {
   );
 
   // Invalidate the old key so the deprecation headers are emitted immediately.
-  invalidateCachedKey(oldRow.key_hash);
+  getKeyCache().publishInvalidation(oldRow.key_hash);
 
   return {
     newKey,
@@ -507,7 +504,7 @@ async function revokeExpiredDeprecatedKeys() {
   );
   if (result.changes > 0) {
     // Revoked keys must stop working on the next request on this replica.
-    invalidateAllCachedKeys();
+    getKeyCache().publishInvalidation(null);
   }
   return result.changes;
 }
@@ -726,7 +723,7 @@ async function extendApiKey(id, days) {
 
   // Invalidate cache so next request picks up the new expiry
   if (row.key_hash) {
-    invalidateCachedKey(row.key_hash);
+    getKeyCache().publishInvalidation(row.key_hash);
   }
 
   return { oldExpiresAt, newExpiresAt };

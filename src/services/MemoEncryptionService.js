@@ -14,6 +14,8 @@
 
 'use strict';
 
+const crypto = require('crypto');
+
 const {
   encryptMemo,
   decryptMemo,
@@ -22,6 +24,127 @@ const {
 
 const memoKeyManager = require('../utils/memoKeyManager');
 const log = require('../utils/log');
+
+// ─── Generic Sensitive Payload Encryption ────────────────────────────────────
+
+const SENSITIVE_PAYLOAD_ALGORITHM = 'aes-256-gcm';
+const SENSITIVE_PAYLOAD_IV_LENGTH = 12;
+const SENSITIVE_PAYLOAD_TAG_LENGTH = 16;
+
+/**
+ * Derive a 32-byte symmetric key for sensitive payload encryption from the
+ * active memo key material. Falls back to MEMO_ENCRYPTION_KEY when the key
+ * manager does not expose raw key material.
+ *
+ * @param {number} keyVersion
+ * @returns {Buffer}
+ */
+function deriveSensitivePayloadKey(keyVersion) {
+  let sourceMaterial;
+
+  try {
+    const keyMaterial = memoKeyManager.getKeyMaterial(keyVersion);
+    if (Buffer.isBuffer(keyMaterial)) {
+      sourceMaterial = keyMaterial;
+    } else if (typeof keyMaterial === 'string') {
+      sourceMaterial = Buffer.from(keyMaterial, 'utf8');
+    } else if (keyMaterial && typeof keyMaterial === 'object') {
+      sourceMaterial = Buffer.from(JSON.stringify(keyMaterial), 'utf8');
+    }
+  } catch {
+    sourceMaterial = undefined;
+  }
+
+  if (!sourceMaterial) {
+    const envKey = process.env.MEMO_ENCRYPTION_KEY;
+    if (!envKey) {
+      throw new Error('No key material available for sensitive payload encryption');
+    }
+    sourceMaterial = Buffer.from(envKey, 'utf8');
+  }
+
+  return crypto
+    .createHash('sha256')
+    .update(sourceMaterial)
+    .update(`:sensitive-payload:v${keyVersion}`)
+    .digest();
+}
+
+/**
+ * Encrypt an arbitrary JSON-serialisable payload with AES-256-GCM.
+ *
+ * Returns a versioned ciphertext string: "v<version>:<base64-encoded-json>"
+ * where the JSON contains { iv, tag, ciphertext } (all base64).
+ *
+ * @param {string|Object} payload - JSON string or serialisable object
+ * @param {Object} options - Optional parameters
+ * @param {number} options.keyVersion - Force a specific key version
+ * @returns {string} Versioned ciphertext
+ */
+function encryptSensitivePayload(payload, options = {}) {
+  const plaintext = typeof payload === 'string' ? payload : JSON.stringify(payload);
+  if (typeof plaintext !== 'string') {
+    throw new Error('Sensitive payload must be a string or JSON-serialisable value');
+  }
+
+  const keyVersion = options.keyVersion || memoKeyManager.getActiveKeyVersion();
+  const key = deriveSensitivePayloadKey(keyVersion);
+  const iv = crypto.randomBytes(SENSITIVE_PAYLOAD_IV_LENGTH);
+
+  const cipher = crypto.createCipheriv(SENSITIVE_PAYLOAD_ALGORITHM, key, iv, {
+    authTagLength: SENSITIVE_PAYLOAD_TAG_LENGTH,
+  });
+  const ciphertext = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+
+  const envelope = {
+    iv: iv.toString('base64'),
+    tag: tag.toString('base64'),
+    ciphertext: ciphertext.toString('base64'),
+  };
+
+  return `v${keyVersion}:${Buffer.from(JSON.stringify(envelope), 'utf8').toString('base64')}`;
+}
+
+/**
+ * Decrypt a payload produced by encryptSensitivePayload.
+ *
+ * @param {string} versionedCiphertext - "v<version>:<base64-encoded-json>"
+ * @returns {string} Plaintext JSON string
+ */
+function decryptSensitivePayload(versionedCiphertext) {
+  if (typeof versionedCiphertext !== 'string' || !/^v\d+:/.test(versionedCiphertext)) {
+    throw new Error('Invalid sensitive payload ciphertext format');
+  }
+
+  const separatorIndex = versionedCiphertext.indexOf(':');
+  const keyVersion = parseInt(versionedCiphertext.slice(1, separatorIndex), 10);
+  const encoded = versionedCiphertext.slice(separatorIndex + 1);
+
+  let envelope;
+  try {
+    envelope = JSON.parse(Buffer.from(encoded, 'base64').toString('utf8'));
+  } catch {
+    throw new Error('Malformed sensitive payload envelope');
+  }
+
+  if (!envelope || !envelope.iv || !envelope.tag || typeof envelope.ciphertext !== 'string') {
+    throw new Error('Malformed sensitive payload envelope');
+  }
+
+  const key = deriveSensitivePayloadKey(keyVersion);
+  const iv = Buffer.from(envelope.iv, 'base64');
+  const tag = Buffer.from(envelope.tag, 'base64');
+  const ciphertext = Buffer.from(envelope.ciphertext, 'base64');
+
+  const decipher = crypto.createDecipheriv(SENSITIVE_PAYLOAD_ALGORITHM, key, iv, {
+    authTagLength: SENSITIVE_PAYLOAD_TAG_LENGTH,
+  });
+  decipher.setAuthTag(tag);
+
+  const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+  return plaintext.toString('utf8');
+}
 
 // ─── Memo Encryption Workflow ────────────────────────────────────────────────
 
@@ -334,6 +457,10 @@ module.exports = {
   decryptMemoForRecipient,
   wasEncryptedWithVersion,
   getInUseKeyVersions,
+
+  // Generic sensitive payload encryption (AES-256-GCM)
+  encryptSensitivePayload,
+  decryptSensitivePayload,
 
   // Key rotation
   initiateKeyRotation,

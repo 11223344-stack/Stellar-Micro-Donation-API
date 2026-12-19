@@ -12,7 +12,7 @@ const { bestEffort } = require('../utils/bestEffort');
 
 const { securityConfig } = require("../config/securityConfig");
 const { readEnv } = require('../config/env');
-const { validateKey} = require("../models/apiKeys");
+const { validateKey, invalidateCachedKeyByRawKey } = require("../models/apiKeys");
 const { verifyAccessToken } = require("../services/JwtService");
 const log = require("../utils/log");
 const { isLegacyKeyDisabled, getLegacyKeySunsetDate } = require("../utils/legacyApiKeySunset");
@@ -35,56 +35,6 @@ const WebhookService = require("../services/WebhookService");
  * Uses security configuration for API keys with safe defaults
  */
 const legacyKeys = securityConfig.API_KEYS || [];
-
-/**
- * Short-TTL cache for API key validation results.
- *
- * Listing donations is the most frequent read path, and re-querying the
- * api_keys table on every request was a measurable contributor to the
- * list-donations p95 regression (see issue #1796). Validation results are
- * cached for a short window so repeated requests with the same key avoid the
- * DB round-trip while revocation/rotation still takes effect quickly.
- *
- * The cache stores the keyed hash of the raw key (never the raw key itself)
- * and is bounded in size to avoid unbounded memory growth.
- */
-const API_KEY_CACHE_TTL_MS = readEnv('API_KEY_CACHE_TTL_MS');
-const API_KEY_CACHE_MAX_ENTRIES = readEnv('API_KEY_CACHE_MAX_ENTRIES');
-
-const apiKeyCache = new Map();
-
-const hashApiKey = (apiKey) =>
-  crypto.createHash("sha256").update(apiKey).digest("hex");
-
-const getCachedKeyInfo = (apiKey) => {
-  if (API_KEY_CACHE_TTL_MS <= 0) return undefined;
-  const cacheKey = hashApiKey(apiKey);
-  const entry = apiKeyCache.get(cacheKey);
-  if (!entry) return undefined;
-  if (entry.expiresAt <= Date.now()) {
-    apiKeyCache.delete(cacheKey);
-    return undefined;
-  }
-  return entry.keyInfo;
-};
-
-const setCachedKeyInfo = (apiKey, keyInfo) => {
-  if (API_KEY_CACHE_TTL_MS <= 0) return;
-  const cacheKey = hashApiKey(apiKey);
-  if (apiKeyCache.size >= API_KEY_CACHE_MAX_ENTRIES) {
-    // Evict the oldest entry (Map preserves insertion order).
-    const oldest = apiKeyCache.keys().next().value;
-    if (oldest !== undefined) apiKeyCache.delete(oldest);
-  }
-  apiKeyCache.set(cacheKey, {
-    keyInfo,
-    expiresAt: Date.now() + API_KEY_CACHE_TTL_MS,
-  });
-};
-
-const invalidateCachedKeyInfo = (apiKey) => {
-  apiKeyCache.delete(hashApiKey(apiKey));
-};
 
 /**
  * API Key Authentication Middleware
@@ -181,15 +131,7 @@ const requireApiKey = async (req, res, next) => {
     // When attachUserRole already looked this header up for the request (#1941),
     // reuse that outcome: a DB-backed key would have set req.apiKey and returned
     // above, so reaching here with the flag set means the lookup found nothing.
-    let keyInfo = getCachedKeyInfo(apiKey);
-    if (keyInfo === undefined && req.apiKeyLookedUp) {
-      keyInfo = null;
-    } else if (keyInfo === undefined) {
-      keyInfo = await validateKey(apiKey);
-      if (keyInfo) {
-        setCachedKeyInfo(apiKey, keyInfo);
-      }
-    }
+    const keyInfo = req.apiKeyLookedUp ? null : await validateKey(apiKey);
 
     if (keyInfo) {
       req.apiKey = keyInfo;
@@ -507,5 +449,4 @@ const requireApiKey = async (req, res, next) => {
 };
 
 module.exports = requireApiKey;
-module.exports.invalidateCachedKeyInfo = invalidateCachedKeyInfo;
-module.exports._apiKeyCache = apiKeyCache;
+module.exports.invalidateCachedKeyInfo = invalidateCachedKeyByRawKey;

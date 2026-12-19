@@ -19,6 +19,7 @@
 const RateLimitStore = require('./RateLimitStore');
 
 const SWEEP_EVERY_N_HITS = 1000;
+const MAX_WINDOWS = 100000;
 
 class MemoryRateLimitStore extends RateLimitStore {
   constructor(options = {}) {
@@ -53,6 +54,10 @@ class MemoryRateLimitStore extends RateLimitStore {
 
     let entry = this._current(key, now);
     if (!entry) {
+      if (this.windows.size >= MAX_WINDOWS) {
+        // Preserve live counters and deny new identities until there is room.
+        return { count: Number.MAX_SAFE_INTEGER, resetAt: now + windowMs };
+      }
       entry = { count: 0, resetAt: now + windowMs };
       this.windows.set(key, entry);
     }

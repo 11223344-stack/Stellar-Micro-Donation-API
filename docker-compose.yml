@@ -11,6 +11,7 @@ services:
         required: false
     environment:
       NODE_ENV: production
+      DATA_DIR: /data
       DB_PATH: /data/stellar_donations.db
     volumes:
       - db_data:/data

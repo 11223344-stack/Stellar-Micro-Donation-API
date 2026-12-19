@@ -2,7 +2,7 @@
  * Changelog REST Endpoints
  * Feature: machine-readable-api-changelog
  *
- * Exposes the machine-readable CHANGELOG.json via HTTP.
+ * Exposes the machine-readable changelog (generated from CHANGELOG.md) via HTTP.
  * Enabled only when ENABLE_CHANGELOG_ENDPOINT=true.
  *
  * GET /changelog
@@ -18,31 +18,110 @@
  */
 'use strict';
 
-const express = require('express');
 const { clientErrorMessage } = require('../utils/clientErrorMessage');
+const express = require('express');
 const fs = require('fs');
 const path = require('path');
+const log = require('../utils/log');
+const { readEnv } = require('../config/env');
+const { parseChangelogMarkdown } = require('../utils/changelogParser');
 
 const router = express.Router();
 
-const CHANGELOG_JSON_PATH = path.join(__dirname, '../../CHANGELOG.json');
+/**
+ * Generated at build time by `npm run changelog:json`
+ * (scripts/generate-changelog.js --json). It lives under src/ so the Docker
+ * image, which only copies src/, contains it. Override with CHANGELOG_JSON_PATH.
+ */
+const DEFAULT_CHANGELOG_JSON_PATH = path.join(__dirname, '../generated/changelog.json');
+
+/** Local-development fallback: parse the Markdown changelog directly. */
+const CHANGELOG_MD_PATH = path.join(__dirname, '../../CHANGELOG.md');
 
 const VALID_CHANGE_TYPES = new Set([
   'added', 'changed', 'deprecated', 'removed', 'fixed', 'security',
 ]);
 
-/**
- * Load and parse CHANGELOG.json.
- * Throws if the file is missing or malformed.
- */
-function loadChangelog() {
-  if (!fs.existsSync(CHANGELOG_JSON_PATH)) {
-    const err = new Error('CHANGELOG.json not found');
-    err.statusCode = 503;
-    err.code = 'CHANGELOG_UNAVAILABLE';
+function resolveChangelogJsonPath() {
+  const configured = readEnv('CHANGELOG_JSON_PATH');
+  return configured ? path.resolve(configured) : DEFAULT_CHANGELOG_JSON_PATH;
+}
+
+function unavailableError(message) {
+  const err = new Error(message);
+  err.statusCode = 503;
+  err.code = 'CHANGELOG_UNAVAILABLE';
+  return err;
+}
+
+async function readIfExists(filePath) {
+  try {
+    // eslint-disable-next-line security/detect-non-literal-fs-filename
+    return await fs.promises.readFile(filePath, 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT') return null;
     throw err;
   }
-  return JSON.parse(fs.readFileSync(CHANGELOG_JSON_PATH, 'utf8'));
+}
+
+/**
+ * Read and parse the changelog asynchronously. Prefers the generated JSON
+ * file; falls back to parsing CHANGELOG.md when running from a checkout.
+ * Rejects with a 503 CHANGELOG_UNAVAILABLE error when neither exists or the
+ * JSON is malformed.
+ */
+async function readChangelog() {
+  const jsonPath = resolveChangelogJsonPath();
+  const json = await readIfExists(jsonPath);
+  if (json !== null) {
+    try {
+      return JSON.parse(json);
+    } catch (err) {
+      log.error('CHANGELOG', 'Generated changelog is not valid JSON', { path: jsonPath, error: err.message });
+      throw unavailableError('The changelog file is malformed. Regenerate it with `npm run changelog:json`.');
+    }
+  }
+
+  const markdown = await readIfExists(CHANGELOG_MD_PATH);
+  if (markdown !== null) {
+    return parseChangelogMarkdown(markdown);
+  }
+
+  log.warn('CHANGELOG', 'No changelog available', { path: jsonPath });
+  throw unavailableError(
+    'The changelog has not been generated for this deployment. Run `npm run changelog:json` at build time.'
+  );
+}
+
+let changelogPromise = null;
+
+/**
+ * Load the changelog once and cache it for the life of the process. A failed
+ * load is not cached, so a file generated after startup is picked up on the
+ * next request.
+ */
+function loadChangelog() {
+  if (!changelogPromise) {
+    changelogPromise = readChangelog().catch((err) => {
+      changelogPromise = null;
+      throw err;
+    });
+  }
+  return changelogPromise;
+}
+
+function sendLoadError(res, err) {
+  const status = err.statusCode || 500;
+  return res.status(status).json({
+    success: false,
+    error: {
+      code: err.code || 'CHANGELOG_ERROR',
+      // 503s carry a deliberate, path-free explanation for operators.
+      message: err.code === 'CHANGELOG_UNAVAILABLE'
+        ? err.message
+        : clientErrorMessage('CHANGELOG', err, status),
+    },
+  });
 }
 
 /**
@@ -64,15 +143,12 @@ function isVersionAfter(candidate, since) {
 
 // ── GET /changelog ────────────────────────────────────────────────────────────
 
-router.get('/', (req, res) => {
+router.get('/', async (req, res) => {
   let changelog;
   try {
-    changelog = loadChangelog();
+    changelog = await loadChangelog();
   } catch (err) {
-    return res.status(err.statusCode || 500).json({
-      success: false,
-      error: { code: err.code || 'CHANGELOG_ERROR', message: clientErrorMessage('CHANGELOG', err, err.statusCode || 500) },
-    });
+    return sendLoadError(res, err);
   }
 
   let changes = [...(changelog.changes || [])];
@@ -122,15 +198,12 @@ router.get('/', (req, res) => {
 
 // ── GET /deprecations ─────────────────────────────────────────────────────────
 
-router.get('/deprecations', (req, res) => {
+router.get('/deprecations', async (req, res) => {
   let changelog;
   try {
-    changelog = loadChangelog();
+    changelog = await loadChangelog();
   } catch (err) {
-    return res.status(err.statusCode || 500).json({
-      success: false,
-      error: { code: err.code || 'CHANGELOG_ERROR', message: clientErrorMessage('CHANGELOG', err, err.statusCode || 500) },
-    });
+    return sendLoadError(res, err);
   }
 
   let deprecations = (changelog.changes || []).filter(c => c.type === 'deprecated');
@@ -152,3 +225,6 @@ router.get('/deprecations', (req, res) => {
 });
 
 module.exports = router;
+module.exports.loadChangelog = loadChangelog;
+module.exports.resolveChangelogJsonPath = resolveChangelogJsonPath;
+module.exports._resetCache = () => { changelogPromise = null; };

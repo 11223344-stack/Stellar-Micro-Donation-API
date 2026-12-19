@@ -22,6 +22,7 @@ const { createRateLimiter } = require('../../middleware/rateLimiter');
 const startupReportRateLimiter = process.env.NODE_ENV === 'test'
   ? (req, res, next) => next()
   : createRateLimiter({
+      storePrefix: 'adminStartupReport',
       windowMs: 60 * 1000,
       max: 20,
       keyGenerator: (req) => req.apiKey?.id || req.ip,
