@@ -92,14 +92,23 @@ function createHealthHandlers(services = {}) {
     }
     try {
       const readiness = await HealthCheckService.getReadiness(
-        services.stellarService, services.networkStatusService, services.recurringDonationScheduler
+        services.stellarService,
+        services.networkStatusService,
+        services.recurringDonationScheduler,
+        services.signingProvider
       );
       if (readiness.ready) {
-        return res.status(200).json({ status: 'ready', timestamp: readiness.timestamp });
+        const payload = { status: 'ready', timestamp: readiness.timestamp };
+        if (readiness.degraded) {
+          payload.degraded = true;
+          payload.degradedDependencies = readiness.degradedDependencies || [];
+        }
+        return res.status(200).json(payload);
       }
-      const reason = readiness.status === 'unhealthy'
-        ? 'one or more critical dependencies are unavailable'
-        : `service is ${readiness.status}`;
+      const reason = readiness.reason
+        || (readiness.status === 'unhealthy'
+          ? 'one or more critical dependencies are unavailable'
+          : `service is ${readiness.status}`);
       return res.status(503).json({ status: 'not_ready', reason, timestamp: readiness.timestamp });
     } catch (err) {
       log.error('HEALTH', 'Readiness check failed', { error: err.message });

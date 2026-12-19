@@ -23,6 +23,16 @@ const HEALTH_CACHE_TTL_MS = 2000;
 let cachedHealth = null;
 let cachedHealthExpiresAt = 0;
 
+/** How long (ms) a successful signing probe result is cached */
+const SIGNING_CACHE_TTL_MS = 60000;
+
+/** How long (ms) a failed signing probe result is cached to avoid hammering KMS */
+const SIGNING_FAILURE_CACHE_TTL_MS = 5000;
+
+/** Cached signing probe result and its expiry timestamp */
+let cachedSigning = null;
+let cachedSigningExpiresAt = 0;
+
 /**
  * Run a single dependency check with a hard timeout.
  *
@@ -87,6 +97,139 @@ async function checkStellar(stellarService) {
       ? stellarService.circuitBreaker.getStatus()
       : undefined,
   };
+}
+
+/**
+ * Check that the SQLite database is writable (the single writer is available).
+ * Runs a lightweight write probe inside a transaction that is always rolled back,
+ * so no persistent state is modified.
+ *
+ * @returns {Promise<{status: string, responseTime: number, error?: string}>}
+ */
+async function checkDatabaseWritable() {
+  return runCheck('databaseWritable', async () => {
+    if (typeof Database.run !== 'function') {
+      throw new Error('Database writer unavailable');
+    }
+    await Database.run('BEGIN IMMEDIATE');
+    try {
+      await Database.run('CREATE TABLE IF NOT EXISTS _health_write_probe (id INTEGER PRIMARY KEY, checked_at TEXT)');
+      await Database.run('INSERT INTO _health_write_probe (checked_at) VALUES (?)', [new Date().toISOString()]);
+    } finally {
+      try {
+        await Database.run('ROLLBACK');
+      } catch (rollbackErr) {
+        // Ignore rollback errors; the probe result is what matters
+      }
+    }
+  });
+}
+
+/**
+ * Check for pending database migrations.
+ * Reuses the migration runner's status logic when available.
+ *
+ * @returns {Promise<{status: string, responseTime: number, pending?: number, error?: string}>}
+ */
+async function checkMigrations() {
+  const result = await runCheck('migrations', async () => {
+    let migrationRunner;
+    try {
+      migrationRunner = require('../utils/migrationRunner');
+    } catch (err) {
+      // Migration runner not present — nothing to check
+      return;
+    }
+
+    if (typeof migrationRunner.getPendingMigrations === 'function') {
+      const pending = await migrationRunner.getPendingMigrations();
+      if (Array.isArray(pending) && pending.length > 0) {
+        throw new Error(`${pending.length} pending migration(s)`);
+      }
+      return;
+    }
+
+    if (typeof migrationRunner.getStatus === 'function') {
+      const status = await migrationRunner.getStatus();
+      const pending = status && (status.pending || status.pendingMigrations);
+      if (Array.isArray(pending) && pending.length > 0) {
+        throw new Error(`${pending.length} pending migration(s)`);
+      }
+      return;
+    }
+
+    if (typeof migrationRunner.hasPendingMigrations === 'function') {
+      const hasPending = await migrationRunner.hasPendingMigrations();
+      if (hasPending) {
+        throw new Error('Pending migrations detected');
+      }
+    }
+  });
+
+  return result;
+}
+
+/**
+ * Check that the configured signing provider (KMS or local key) can sign.
+ * Performs a cached test signature. Successful results are cached for
+ * SIGNING_CACHE_TTL_MS; failures are cached briefly to avoid hammering KMS.
+ *
+ * @returns {Promise<{status: string, responseTime: number, cached?: boolean, error?: string}>}
+ */
+async function checkSigningProvider() {
+  const now = Date.now();
+  if (cachedSigning && now < cachedSigningExpiresAt) {
+    return { ...cachedSigning, cached: true };
+  }
+
+  const result = await runCheck('signing', async () => {
+    let signingService;
+    try {
+      signingService = require('./SigningService');
+    } catch (err) {
+      throw new Error(`Signing provider unavailable: ${err.message}`);
+    }
+
+    if (typeof signingService.testSignature === 'function') {
+      await signingService.testSignature();
+      return;
+    }
+    if (typeof signingService.signTestTransaction === 'function') {
+      await signingService.signTestTransaction();
+      return;
+    }
+    if (typeof signingService.sign === 'function') {
+      await signingService.sign('health-check-probe');
+      return;
+    }
+    throw new Error('Signing provider does not expose a test signature method');
+  });
+
+  cachedSigning = result;
+  cachedSigningExpiresAt = now + (result.status === 'healthy' ? SIGNING_CACHE_TTL_MS : SIGNING_FAILURE_CACHE_TTL_MS);
+
+  return result;
+}
+
+/**
+ * Check Horizon reachability with a bounded timeout.
+ * A Horizon outage is reported as 'degraded' rather than 'unhealthy' so that
+ * readiness does not fail solely because Horizon is unreachable.
+ *
+ * @param {Object} stellarService - StellarService or MockStellarService instance
+ * @returns {Promise<{status: string, responseTime: number, error?: string}>}
+ */
+async function checkHorizon(stellarService) {
+  const result = await runCheck('horizon', async () => {
+    if (stellarService && stellarService.server && typeof stellarService.server.root === 'function') {
+      await stellarService.server.root();
+    }
+  });
+
+  if (result.status === 'unhealthy') {
+    return { ...result, status: 'degraded' };
+  }
+  return result;
 }
 
 /**
@@ -290,18 +433,59 @@ function getLiveness() {
  * @returns {Promise<{ready: boolean, status: string, dependencies: Object, timestamp: string}>}
  */
 async function getReadiness(stellarService, networkStatusService, scheduler) {
-  const health = await getFullHealth(stellarService, networkStatusService, scheduler, false);
+  const self = module.exports;
+  const [database, databaseWritable, migrations, signing, horizon] = await Promise.all([
+    self.checkDatabase(),
+    self.checkDatabaseWritable(),
+    self.checkMigrations(),
+    self.checkSigningProvider(),
+    self.checkHorizon(stellarService),
+  ]);
+
+  const dependencies = {
+    database,
+    databaseWritable,
+    migrations,
+    signing,
+    horizon,
+  };
+
+  const dbUnavailable = database.status === 'unhealthy' || databaseWritable.status === 'unhealthy';
+  const migrationsPending = migrations.status === 'unhealthy';
+  const signingUnavailable = signing.status === 'unhealthy';
+  const horizonDegraded = horizon.status === 'degraded' || horizon.status === 'unhealthy';
+
+  const ready = !(dbUnavailable || migrationsPending || signingUnavailable);
+
+  let status;
+  if (!ready) {
+    status = 'unhealthy';
+  } else if (horizonDegraded) {
+    status = 'degraded';
+  } else {
+    status = 'healthy';
+  }
+
   return {
-    ready: health.status !== 'unhealthy',
-    ...health,
+    ready,
+    status,
+    degraded: horizonDegraded,
+    dependencies,
+    timestamp: new Date().toISOString(),
   };
 }
 
 module.exports = {
   DEPENDENCY_TIMEOUT_MS,
   HEALTH_CACHE_TTL_MS,
+  SIGNING_CACHE_TTL_MS,
+  SIGNING_FAILURE_CACHE_TTL_MS,
   runCheck,
   checkDatabase,
+  checkDatabaseWritable,
+  checkMigrations,
+  checkSigningProvider,
+  checkHorizon,
   checkStellar,
   checkIdempotency,
   checkNetworkStatus,
