@@ -90,7 +90,11 @@ const log = require('../../utils/log');
 const asyncHandler = require('../../utils/asyncHandler');
 const { payloadSizeLimiter, ENDPOINT_LIMITS } = require('../../middleware/payloadSizeLimiter');
 const { deprecated } = require('../../middleware/deprecation');
-const XdrInspector = require('../../services/xdrInspector');
+const { inspectXdr } = require('../../utils/xdrInspector');
+
+function decodeXdr(xdr, networkPassphrase) {
+  return { data: inspectXdr(xdr, { networkPassphrase }), type: 'TransactionEnvelope' };
+}
 
 const router = express.Router();
 
@@ -120,7 +124,7 @@ const decodeXdrHandler = asyncHandler(async (req, res, next) => {
 
     let decoded;
     try {
-      decoded = XdrInspector.decode(xdr, networkPassphrase);
+      decoded = decodeXdr(xdr, networkPassphrase);
     } catch (decodeError) {
       throw new ValidationError(
         `Invalid XDR format: ${decodeError.message}`,
@@ -158,7 +162,7 @@ router.post('/', requireAdmin(), (req, res, next) => {
 
     let decoded;
     try {
-      decoded = XdrInspector.decode(xdr, networkPassphrase);
+      decoded = decodeXdr(xdr, networkPassphrase);
     } catch (err) {
       throw new ValidationError('Invalid XDR envelope', { originalError: err.message });
     }
@@ -226,7 +230,7 @@ router.get('/:id', requireAdmin(), (req, res, next) => {
 
     let decoded;
     try {
-      decoded = XdrInspector.decode(transaction.envelopeXdr, network);
+      decoded = decodeXdr(transaction.envelopeXdr, network);
     } catch (err) {
       // If parsing fails with default, maybe it was a different network or corrupted
       log.error('ADMIN', 'Failed to parse stored XDR', { id, error: err.message });
