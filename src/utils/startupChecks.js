@@ -21,6 +21,7 @@ const { getLegacyKeySunsetDate } = require('./legacyApiKeySunset');
 const { findMissingSigningSecrets, isStrictEnvironment } = require('./signingSecrets');
 const { isMockStellarEnabled, isMockStellarAllowedInProduction } = require('../config/stellarMode');
 const { findDeprecatedEnv } = require('../config/env');
+const { getDbPath, getMaxmindDbPath } = require('../config/paths');
 
 const STELLAR_TIMEOUT_MS = 5000;
 
@@ -433,9 +434,7 @@ function checkDbPath() {
   }
 
   // Resolve the effective DB path the same way src/utils/database.js does.
-  const resolvedDbPath = process.env.DB_PATH
-    ? path.resolve(process.env.DB_PATH)
-    : path.join(__dirname, '../../data/stellar_donations.db');
+  const resolvedDbPath = getDbPath();
   const dir = path.dirname(resolvedDbPath);
   let allOk = true;
 
@@ -848,7 +847,7 @@ function checkGeoBlocking() {
   const strictMode = process.env.GEO_STRICT_MODE !== 'false';
   const rawBlocked = process.env.GEO_BLOCKED_COUNTRIES;
   const blockedCountries = rawBlocked ? rawBlocked.split(',').map(s => s.trim()).filter(Boolean) : [];
-  const dbPath = process.env.MAXMIND_DB_PATH || path.join(__dirname, '../../data/GeoLite2-Country.mmdb');
+  const dbPath = getMaxmindDbPath();
   const dbExists = fs.existsSync(dbPath);
 
   const log = require('./log');
