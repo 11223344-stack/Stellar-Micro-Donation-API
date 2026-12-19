@@ -87,7 +87,7 @@ This checklist ensures the Stellar Micro-Donation API is production-ready before
 
 ### Database Setup
 - [ ] Database schema is initialized: `npm run init-db`
-- [ ] All migrations are applied: `npm run migrate:memo` (if applicable)
+- [ ] All migrations are applied: `npm run migrate` (check with `npm run migrate:status`)
 - [ ] Database indexes are created for performance
 - [ ] Database connection pooling is configured
 - [ ] Database backup strategy is in place
