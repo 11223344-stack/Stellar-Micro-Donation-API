@@ -50,6 +50,7 @@ class LeaderElection {
   constructor(options = {}) {
     this.instanceId = options.instanceId ||
       `${os.hostname()}-${process.pid}`;
+    this.heldLeases = new Set();
   }
 
   /**
@@ -94,6 +95,9 @@ class LeaderElection {
 
       const isLeader = Boolean(row && row.holder_id === this.instanceId);
 
+      if (isLeader) this.heldLeases.add(name);
+      else this.heldLeases.delete(name);
+
       if (isLeader) {
         recordLockMetric('recordSchedulerLockAcquisition', 'acquired');
       } else {
@@ -124,6 +128,7 @@ class LeaderElection {
    * @returns {Promise<void>}
    */
   async releaseLease(name) {
+    this.heldLeases.delete(name);
     if (!db) return;
     try {
       await db.run(
@@ -132,6 +137,10 @@ class LeaderElection {
       );
       recordLockMetric('recordSchedulerLockRelease');
     } catch (_) { /* non-critical */ }
+  }
+
+  async releaseAllLeases() {
+    await Promise.all(Array.from(this.heldLeases, (name) => this.releaseLease(name)));
   }
 }
 
