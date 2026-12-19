@@ -11,6 +11,26 @@
 const crypto = require('crypto');
 const db = require('../utils/database');
 const log = require('../utils/log');
+const metrics = require('../utils/metrics');
+
+// Prometheus counters for sequence-number recovery paths (issue #2249).
+// Exposed so integration/chaos tests can assert on them.
+const txBadSeqRetriesCounter = metrics.createCounter
+  ? metrics.createCounter('stellar_sequence_tx_bad_seq_retries_total', 'Number of tx_bad_seq retries performed by SequenceManager')
+  : null;
+const resyncCounter = metrics.createCounter
+  ? metrics.createCounter('stellar_sequence_resyncs_total', 'Number of sequence resyncs performed by SequenceManager')
+  : null;
+
+function incrementCounter(counter, name, labels = {}) {
+  if (counter && typeof counter.inc === 'function') {
+    counter.inc(labels);
+    return;
+  }
+  if (typeof metrics.increment === 'function') {
+    metrics.increment(name, labels);
+  }
+}
 
 const DEFAULT_CONFIG = {
   lockTimeoutMs: 30000,           // 30s lock timeout
@@ -70,7 +90,42 @@ class SequenceManager {
     this.cfg = { ...DEFAULT_CONFIG, ...config };
     this.instanceId = process.env.INSTANCE_ID || crypto.randomUUID();
     this.cache = new Map(); // Local cache of highest committed sequence per account
-    this.metrics = { reserved: 0, committed: 0, released: 0, gaps_detected: 0 };
+    this.metrics = {
+      reserved: 0,
+      committed: 0,
+      released: 0,
+      gaps_detected: 0,
+      tx_bad_seq_retries: 0,
+      resyncs: 0,
+    };
+  }
+
+  /**
+   * Record a tx_bad_seq retry (sequence collision / drift recovery).
+   * @param {string} accountAddress
+   * @param {Object} [details]
+   */
+  recordTxBadSeqRetry(accountAddress, details = {}) {
+    this.metrics.tx_bad_seq_retries++;
+    incrementCounter(txBadSeqRetriesCounter, 'stellar_sequence_tx_bad_seq_retries_total', {
+      account: accountAddress,
+      ...details,
+    });
+    log.warn('SEQ_MANAGER', 'tx_bad_seq retry recorded', { account: accountAddress, ...details });
+  }
+
+  /**
+   * Record a sequence resync against Horizon.
+   * @param {string} accountAddress
+   * @param {Object} [details]
+   */
+  recordResync(accountAddress, details = {}) {
+    this.metrics.resyncs++;
+    incrementCounter(resyncCounter, 'stellar_sequence_resyncs_total', {
+      account: accountAddress,
+      ...details,
+    });
+    log.info('SEQ_MANAGER', 'Sequence resync recorded', { account: accountAddress, ...details });
   }
 
   /**
@@ -100,7 +155,14 @@ class SequenceManager {
           : await this._getLastCommittedSequence(accountAddress);
       } catch (err) {
         log.warn('SEQ_MANAGER', 'Failed to fetch from Horizon, using cache', { accountAddress, error: err.message });
+        this.recordResync(accountAddress, { reason: 'horizon_fetch_failed' });
         onChainSequence = this.cache.get(accountAddress) || '0';
+      }
+
+      // Never allocate below the highest sequence we have already committed locally
+      const cachedSequence = this.cache.get(accountAddress);
+      if (cachedSequence && BigInt(cachedSequence) > BigInt(onChainSequence)) {
+        onChainSequence = cachedSequence;
       }
 
       // Allocate next sequence
@@ -224,7 +286,20 @@ class SequenceManager {
         // Mark gap-filling reservations as reconciled
         const gap = onChainBig - committedBig - 1n;
         this.cache.set(accountAddress, onChainSequence);
+        this.recordResync(accountAddress, { reason: 'gap_detected' });
         return { gap_detected: true, recovered: Number(gap) };
+      }
+
+      // Drift: on-chain sequence is behind our local view (e.g. after a crash)
+      if (onChainBig < committedBig) {
+        log.warn('SEQ_MANAGER', 'Sequence drift detected during reconciliation', {
+          account: accountAddress,
+          onChain: onChainSequence,
+          lastCommitted,
+        });
+        this.cache.set(accountAddress, onChainSequence);
+        this.recordResync(accountAddress, { reason: 'drift' });
+        return { gap_detected: false, recovered: 0 };
       }
 
       // Clean up abandoned (released) reservations older than expiry window
@@ -273,6 +348,12 @@ class SequenceManager {
     const now = Date.now();
     const expiresAt = now + this.cfg.lockTimeoutMs;
 
+    // Reclaim any expired lock first so a crashed holder cannot block us forever.
+    await db.run(`
+      DELETE FROM sequence_locks
+      WHERE account_address = ? AND expires_at <= ?
+    `, [accountAddress, now]);
+
     try {
       // Try to insert lock (fails if already locked)
       await db.run(`
@@ -283,7 +364,7 @@ class SequenceManager {
     } catch (err) {
       // Check if existing lock has expired
       const existingLock = await db.get(`
-        SELECT expires_at FROM sequence_locks WHERE account_address = ?
+        SELECT locked_by, expires_at FROM sequence_locks WHERE account_address = ?
       `, [accountAddress]);
 
       if (existingLock && existingLock.expires_at > now) {
@@ -291,20 +372,26 @@ class SequenceManager {
         return false;
       }
 
-      // Stale lock, update it
-      await db.run(`
+      // Stale lock, take it over atomically
+      const result = await db.run(`
         UPDATE sequence_locks
         SET locked_by = ?, locked_at = ?, expires_at = ?
-        WHERE account_address = ?
-      `, [this.instanceId, now, expiresAt, accountAddress]);
+        WHERE account_address = ? AND expires_at <= ?
+      `, [this.instanceId, now, expiresAt, accountAddress, now]);
+
+      if (result && result.changes === 0) {
+        // Another instance won the race for the stale lock
+        return false;
+      }
       return true;
     }
   }
 
   async _releaseLock(accountAddress) {
+    // Only release the lock if we still own it
     await db.run(`
-      DELETE FROM sequence_locks WHERE account_address = ?
-    `, [accountAddress]);
+      DELETE FROM sequence_locks WHERE account_address = ? AND locked_by = ?
+    `, [accountAddress, this.instanceId]);
   }
 
   async _getLastCommittedSequence(accountAddress) {
@@ -331,4 +418,9 @@ class SequenceManager {
   }
 }
 
-module.exports = { SequenceManager, initSequenceTables };
+module.exports = {
+  SequenceManager,
+  initSequenceTables,
+  txBadSeqRetriesCounter,
+  resyncCounter,
+};

@@ -1,4 +1,4 @@
-const { randomUUID: uuidv4 } = require('crypto');
+const { randomUUID } = require('crypto');
 
 const log = require('../utils/log');
 const correlationUtils = require("../utils/correlation");
@@ -7,7 +7,7 @@ const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9
 
 const requestIdMiddleware = (req, res, next) => {
   const clientId = req.get('X-Request-ID');
-  const requestId = (clientId && UUID_V4_RE.test(clientId)) ? clientId : uuidv4();
+  const requestId = (clientId && UUID_V4_RE.test(clientId)) ? clientId : randomUUID();
 
   req.id = requestId;
   res.setHeader('X-Request-ID', requestId);

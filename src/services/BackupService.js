@@ -15,14 +15,13 @@ const crypto = require('crypto');
 const os = require('os');
 const sqlite3 = require('sqlite3').verbose();
 const log = require('../utils/log');
-const { env } = require('../config/env');
 const cryptoCore = require('../utils/crypto');
 
-const DB_PATH = path.join(__dirname, '../../data/stellar_donations.db');
-// Relative paths resolve against the project root; absolute paths are kept as-is.
-const BACKUP_DIR = env.BACKUP_DIR
-  ? path.resolve(__dirname, '../..', env.BACKUP_DIR)
-  : (process.env.BACKUP_DIR || path.join(__dirname, '../../data/backups'));
+const { getDbPath, getBackupDir } = require('../config/paths');
+
+// Locations come from src/config/paths.js (DATA_DIR, DB_PATH, BACKUP_DIR) (#2209).
+const DB_PATH = getDbPath();
+const BACKUP_DIR = getBackupDir();
 
 // ─── Backup file format and key management (#1951) ───────────────────────────
 //

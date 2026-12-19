@@ -35,7 +35,6 @@ const ALLOWLIST = new Set([
   'src/scripts/migrate.js',
   'src/scripts/migrate-rollback.js',
   'src/scripts/migrate-status.js',
-  'src/scripts/addMemoColumn.js',
   'src/scripts/reencrypt-memos.js',
   'src/scripts/generateKey.js',
   'src/scripts/rotateKEK.js',

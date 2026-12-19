@@ -9,13 +9,13 @@
 
 const express = require('express');
 const fs = require('fs');
-const path = require('path');
 const router = express.Router();
 const { requireAdmin } = require('../../middleware/rbac');
 const { createRateLimiter } = require('../../middleware/rateLimiter');
 const serviceContainer = require('../../config/serviceContainer');
 const asyncHandler = require('../../utils/asyncHandler');
 const { readEnv } = require('../../config/env');
+const { getDbPath } = require('../../config/paths');
 
 const systemInfoRateLimiter = process.env.NODE_ENV === 'test'
   ? (req, res, next) => next()
@@ -28,7 +28,7 @@ const systemInfoRateLimiter = process.env.NODE_ENV === 'test'
 /** Get database file size in bytes, or null if unavailable. */
 function getDbFileSizeBytes() {
   try {
-    const dbPath = process.env.DB_PATH || path.join(__dirname, '../../../data/stellar_donations.db');
+    const dbPath = getDbPath();
     return fs.statSync(dbPath).size;
   } catch {
     return null;

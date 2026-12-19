@@ -153,3 +153,47 @@ describe('Issue #1101 — ENCRYPTION_KEY validation in startupChecks', () => {
     expect(encKeyResult.detail).toMatch(/npm run generate-key/);
   });
 });
+describe('Issue #2244 — ENCRYPTION_KEY example-secret hash check', () => {
+  // The example key from secrets/.example-encryption_key.txt: 64 zeros.
+  const EXAMPLE_KEY = '0000000000000000000000000000000000000000000000000000000000000000';
+
+  beforeEach(() => {
+    jest.resetModules();
+    process.env.API_KEYS = 'test-key';
+  });
+
+  afterEach(() => {
+    jest.resetModules();
+  });
+
+  test('fails in production when ENCRYPTION_KEY matches the tracked example secret', async () => {
+    process.env.ENCRYPTION_KEY = EXAMPLE_KEY;
+    process.env.NODE_ENV = 'production';
+
+    const { run } = require('../../src/utils/startupChecks');
+    const { results } = await run({ exitOnFailure: false });
+
+    const encKeyResult = results.find(r => r.name === 'ENCRYPTION_KEY');
+    expect(encKeyResult).toBeDefined();
+    expect(encKeyResult.status).toBe('fail');
+    expect(encKeyResult.detail).toMatch(/example-encryption_key\.txt/);
+
+    delete process.env.NODE_ENV;
+  });
+
+  test('warns (does not fail) in non-production when ENCRYPTION_KEY matches the tracked example secret', async () => {
+    process.env.ENCRYPTION_KEY = EXAMPLE_KEY;
+    process.env.NODE_ENV = 'development';
+
+    const { run } = require('../../src/utils/startupChecks');
+    const { results } = await run({ exitOnFailure: false });
+
+    const encKeyResult = results.find(r => r.name === 'ENCRYPTION_KEY');
+    expect(encKeyResult).toBeDefined();
+    // In non-production the example-key check emits a warn entry then passes.
+    expect(encKeyResult.status).toBe('warn');
+    expect(encKeyResult.detail).toMatch(/example-encryption_key\.txt/);
+
+    delete process.env.NODE_ENV;
+  });
+});
