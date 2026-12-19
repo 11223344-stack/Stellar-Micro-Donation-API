@@ -573,10 +573,11 @@ describe('X-API-Key-Expires-In response header', () => {
 // ─── RecurringDonationScheduler integration ──────────────────────────────────
 
 describe('RecurringDonationScheduler — expiry notification integration', () => {
-  it('references ApiKeyExpirationNotifier in scheduler source', () => {
+  it('references ApiKeyExpirationNotifier in the scheduler tick source', () => {
     const fs = require('fs');
+    // Housekeeping jobs moved to the tick module when the scheduler was split (#2203).
     const schedulerSource = fs.readFileSync(
-      require.resolve('../../src/services/RecurringDonationScheduler.js'),
+      require.resolve('../../src/services/recurring/schedulerTick.js'),
       'utf8'
     );
     expect(schedulerSource).toContain('ApiKeyExpirationNotifier');
