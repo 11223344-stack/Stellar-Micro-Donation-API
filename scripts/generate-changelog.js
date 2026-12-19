@@ -7,7 +7,15 @@
  *
  * Usage:
  *   npm run changelog              # print unreleased entries to stdout
- *   npm run changelog -- --write  # prepend entries to CHANGELOG.md
+ *   npm run changelog -- --write  # prepend entries to CHANGELOG.md and
+ *                                 # regenerate the machine-readable JSON
+ *   npm run changelog:json        # only (re)generate the machine-readable
+ *                                 # JSON from CHANGELOG.md (no git needed;
+ *                                 # run at build time, see Dockerfile)
+ *
+ * The machine-readable changelog is written to src/generated/changelog.json
+ * (override with CHANGELOG_JSON_PATH) so it ships inside the Docker image,
+ * which only copies src/. It is served by GET /api/v1/changelog (#2212).
  *
  * Conventional commit types recognised:
  *   feat, fix, perf, refactor, docs, test, chore, ci, build, style, revert
@@ -23,7 +31,11 @@ const fs = require('fs');
 const path = require('path');
 
 const CHANGELOG_PATH = path.join(__dirname, '..', 'CHANGELOG.md');
-const CHANGELOG_JSON_PATH = path.join(__dirname, '..', 'CHANGELOG.json');
+const { parseChangelogMarkdown } = require('../src/utils/changelogParser');
+
+const CHANGELOG_JSON_PATH = process.env.CHANGELOG_JSON_PATH
+  ? path.resolve(process.env.CHANGELOG_JSON_PATH)
+  : path.join(__dirname, '..', 'src', 'generated', 'changelog.json');
 const REPO_URL = 'https://github.com/Manuel1234777/Stellar-Micro-Donation-API';
 
 const TYPE_HEADINGS = {
@@ -148,6 +160,7 @@ function buildChangeEntry(raw, version, timestamp) {
  * Atomically write JSON (write to .tmp then rename).
  */
 function writeStructuredChangelog(filePath, data) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = filePath + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + '\n', 'utf8');
   fs.renameSync(tmp, filePath);
@@ -205,9 +218,34 @@ function buildSection(commits, fromTag, toRef = 'HEAD') {
   return lines.join('\n');
 }
 
+/**
+ * Build the machine-readable changelog from CHANGELOG.md and write it to
+ * CHANGELOG_JSON_PATH. Entries for "Unreleased" generated from commits are
+ * preserved when `extraUnreleased` is given.
+ * @param {object[]} [extraUnreleased]
+ * @returns {number} number of entries written
+ */
+function generateJsonFromMarkdown(extraUnreleased = []) {
+  if (!fs.existsSync(CHANGELOG_PATH)) {
+    throw new Error(`CHANGELOG.md not found at ${CHANGELOG_PATH}`);
+  }
+  const parsed = parseChangelogMarkdown(fs.readFileSync(CHANGELOG_PATH, 'utf8'));
+  const changes = extraUnreleased.length
+    ? [...extraUnreleased, ...parsed.changes.filter(c => c.version !== 'Unreleased')]
+    : parsed.changes;
+  writeStructuredChangelog(CHANGELOG_JSON_PATH, { schemaVersion: parsed.schemaVersion, changes });
+  return changes.length;
+}
+
 function main() {
   const args = process.argv.slice(2);
   const shouldWrite = args.includes('--write');
+
+  if (args.includes('--json')) {
+    const count = generateJsonFromMarkdown();
+    console.log(`${path.relative(process.cwd(), CHANGELOG_JSON_PATH)} written with ${count} entrie(s).`);
+    return;
+  }
 
   const lastTag = getLastTag();
   const commits = getCommitsSince(lastTag);
@@ -239,28 +277,20 @@ function main() {
     fs.writeFileSync(CHANGELOG_PATH, updated, 'utf8');
     console.log(`CHANGELOG.md updated with ${commits.length} commit(s).`);
 
-    // ── Write machine-readable CHANGELOG.json ──────────────────────────────
-    const version = 'Unreleased';
+    // ── Write machine-readable changelog JSON ──────────────────────────────
     const timestamp = new Date().toISOString();
-    const existingJson = fs.existsSync(CHANGELOG_JSON_PATH)
-      ? JSON.parse(fs.readFileSync(CHANGELOG_JSON_PATH, 'utf8'))
-      : { schemaVersion: '1.0.0', changes: [] };
-
-    // Remove any existing Unreleased entries (they get regenerated)
-    const previousReleased = existingJson.changes.filter(c => c.version !== 'Unreleased');
-
     const newEntries = commits
-      .map(raw => buildChangeEntry(raw, version, timestamp))
+      .map(raw => buildChangeEntry(raw, 'Unreleased', timestamp))
       .filter(Boolean);
-
-    writeStructuredChangelog(CHANGELOG_JSON_PATH, {
-      schemaVersion: '1.0.0',
-      changes: [...newEntries, ...previousReleased],
-    });
-    console.log(`CHANGELOG.json updated with ${newEntries.length} structured entrie(s).`);
+    const count = generateJsonFromMarkdown(newEntries);
+    console.log(`${path.relative(process.cwd(), CHANGELOG_JSON_PATH)} updated with ${count} structured entrie(s).`);
   } else {
     console.log(section);
   }
 }
 
-main();
+if (require.main === module) {
+  main();
+}
+
+module.exports = { generateJsonFromMarkdown, CHANGELOG_JSON_PATH };

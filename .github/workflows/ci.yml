@@ -53,6 +53,7 @@ jobs:
           restore-keys: |
             eslint-${{ runner.os }}-
       - run: npm run lint
+
   build:
     runs-on: ubuntu-latest
 
@@ -87,9 +88,18 @@ jobs:
           node-version-file: .nvmrc
           cache: 'npm'
       - run: npm ci
+      - run: npm run check:import-case
+      - name: Reject tracked JavaScript conflict markers
+        run: |
+          if git grep -n -E '^(<<<<<<< |=======|>>>>>>> )' -- '*.js' '*.jsx' '*.cjs' '*.mjs'; then
+            echo 'Unresolved merge conflict marker found in tracked JavaScript.' >&2
+            exit 1
+          fi
       # ADR-004: no float arithmetic on money. Fails on findings beyond the
       # KNOWN_FLOAT_MONEY baseline in the script.
       - run: npm run check:no-float-money
+      # #2201: no src/ file over 600 lines unless baselined; baselined files may not grow.
+      - run: npm run check:file-size
       # #2045: every package required from src/ must be declared in package.json.
       - run: npm run check:declared-deps
       # docs/test-naming-convention.md: no new issue-numbered test files.

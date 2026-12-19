@@ -14,6 +14,7 @@
 'use strict';
 
 const https = require('https');
+const crypto = require('crypto');
 const log = require('./log');
 const { assertSafeOutboundUrl } = require('./ssrf');
 
@@ -122,7 +123,7 @@ async function pinCertificate(donation) {
     return { cid, gateway: `${GATEWAY_URL}/${cid}`, pinned: true };
   } catch (err) {
     // Graceful fallback: store locally, return synthetic CID
-    const fallbackCid = `local_${Buffer.from(JSON.stringify(cert)).toString('base64').slice(0, 32)}`;
+    const fallbackCid = `local_${crypto.createHash('sha256').update(JSON.stringify(cert)).digest('hex')}`;
     _localStore.set(fallbackCid, cert);
     log.warn('IPFS', 'Pinning failed, using local fallback', { donationId: donation.id, error: err.message });
     return { cid: fallbackCid, gateway: `${GATEWAY_URL}/${fallbackCid}`, pinned: false };

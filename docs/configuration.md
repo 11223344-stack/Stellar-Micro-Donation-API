@@ -51,7 +51,7 @@ npm run config:check      # what CI runs: schema covers src/, generated files ar
 22. [Shared State (Multi-Instance)](#22-shared-state-multi-instance)
 23. [GraphQL](#23-graphql)
 
-292 variables are declared. Further topics follow the reference below.
+294 variables are declared. Further topics follow the reference below.
 
 ---
 
@@ -71,7 +71,8 @@ npm run config:check      # what CI runs: schema covers src/, generated files ar
 | `HSTS_MAX_AGE` | integer | `31536000` | no | Strict-Transport-Security `max-age` in seconds. Sent only when `NODE_ENV=production` Minimum: 0. |
 | `HSTS_INCLUDE_SUBDOMAINS` | boolean | `true` | no | Add `includeSubDomains` to Strict-Transport-Security. Sent only when `NODE_ENV=production` |
 | `HSTS_PRELOAD` | boolean | `false` | no | Add `preload` to Strict-Transport-Security. Only enable after the domain is submitted to the browser preload list; this applies to all subdomains. Sent only when `NODE_ENV=production` |
-| `API_DOCS_PUBLIC` | boolean | `false` | no | Serve Swagger UI and the OpenAPI spec (`/api/docs`, `/api/openapi.json`) when `NODE_ENV=production`. Off by default in production; when enabled there, both routes require a valid API key. Outside production they are always served |
+| `API_DOCS_MODE` | enum (public \| authenticated \| disabled) | `public` | no | OpenAPI exposure: public (admin paths omitted), authenticated, or disabled |
+| `API_DOCS_PUBLIC` | boolean | `false` | no | Legacy production docs setting when API_DOCS_MODE is unset: true maps to authenticated and false maps to disabled |
 
 ---
 
@@ -188,13 +189,15 @@ npm run config:check      # what CI runs: schema covers src/, generated files ar
 | Variable | Type | Default | Required? | Effect |
 |---|---|---|---|---|
 | `AUDIT_LOG_RETENTION_DAYS` | integer | `90` | no | Number of days to retain audit log entries before they are purged |
+| `DATA_DIR` | string | `./data` | no | Writable directory that holds the database, backups, exports and abuse data (#2209). Relative to the project root; set to `/data` in the container. `DB_PATH`, `BACKUP_DIR`, `EXPORT_DIR`, `ABUSE_DB_PATH` and `MAXMIND_DB_PATH` override individual locations inside it |
 | `DB_ACQUIRE_TIMEOUT` | integer | `10000` | no | Milliseconds to wait for an available pool connection before failing |
-| `DB_PATH` | string | `./donations.db` | no | File path to the SQLite database (relative to project root) |
+| `DB_PATH` | string | — | no | File path to the SQLite database (relative to project root). Defaults to `<DATA_DIR>/stellar_donations.db`; `:memory:` uses an in-memory database |
 | `DB_POOL_MAX` | integer | `10` | no | Maximum number of concurrent SQLite connections |
 | `DB_POOL_MIN` | integer | `1` | no | Minimum number of idle connections kept in the SQLite pool |
 | `DB_POOL_SIZE` | integer | `5` | no | Alias for `DB_POOL_MAX`. Maximum number of concurrent SQLite connections |
 | `DB_QUERY_TIMEOUT_MS` | integer | `5000` | no | Timeout (ms) applied to individual SQL queries |
 | `DB_TYPE` | string | `sqlite` | no | Database driver. Currently only `sqlite` is supported |
+| `EXPORT_DIR` | string | — | no | Directory where generated data exports are written. Defaults to `<DATA_DIR>/exports` |
 | `MIGRATION_LOCK_POLL_INTERVAL_MS` | integer | `500` | no | Polling interval (ms) when waiting for the migration lock |
 | `MIGRATION_LOCK_TIMEOUT_MS` | integer | `30000` | no | Milliseconds to wait for the advisory migration lock before failing |
 | `RETENTION_AUDIT_LOGS_DAYS` | integer | `365` | no | Days before audit-log rows are deleted by the retention job Minimum: 0. |
@@ -257,7 +260,7 @@ npm run config:check      # what CI runs: schema covers src/, generated files ar
 | `RATE_LIMIT_CLEANUP_INTERVAL_MS` | integer | `60000` | no | Interval (ms) between in-memory store cleanup passes that evict expired windows |
 | `RATE_LIMIT_FAIL_OPEN` | boolean | `true` | no | When `RATE_LIMIT_STORE=redis`, controls behaviour on Redis unavailability. `true` = allow requests; `false` = deny requests |
 | `RATE_LIMIT_MAX_REQUESTS` | integer | `100` | no | Alias for `RATE_LIMIT` used in some middleware |
-| `RATE_LIMIT_STORE` | enum (memory \| redis) | `memory` | no | Backing store for rate-limit counters: `memory` or `redis`. Use `redis` in multi-instance deployments |
+| `RATE_LIMIT_STORE` | enum (memory \| redis) | `memory` | no | Backing store for local rate-limit counters: `memory` or `redis`. Production uses Redis when available |
 | `RATE_LIMIT_WINDOW_MS` | integer | `60000` | no | Rolling window duration (ms) for the global rate limiter |
 | `REDIS_URL` | url | — | no | Redis connection URL (e.g. `redis://localhost:6379`). Required when `RATE_LIMIT_STORE=redis` Secret. |
 
@@ -301,9 +304,9 @@ npm run config:check      # what CI runs: schema covers src/, generated files ar
 
 | Variable | Type | Default | Required? | Effect |
 |---|---|---|---|---|
-| `API_KEY_CACHE_TTL_MS` | integer | `30000` | no | TTL (ms) for the API-key validation cache in the apiKey middleware. `0` disables the cache Minimum: 0. |
+| `API_KEY_CACHE_TTL_MS` | integer | `5000` | no | API-key validation cache TTL in milliseconds, capped at 5000. `0` disables caching Minimum: 0. |
 | `API_KEY_CACHE_MAX_ENTRIES` | integer | `5000` | no | Maximum entries held in the API-key validation cache Minimum: 1. |
-| `API_KEY_CACHE_TTL_SECONDS` | integer | `60` | no | TTL (seconds) for the in-memory API key lookup cache |
+| `API_KEY_CACHE_TTL_SECONDS` | integer | — | no | Legacy TTL override in seconds for API-key validation, capped at 5 Minimum: 0. |
 | `CACHE_CLEANUP_INTERVAL_MS` | integer | `60000` | no | Interval (ms) between cache eviction passes |
 | `CACHE_MAX_SIZE` | integer | `10000` | no | Maximum number of entries in the shared in-memory LRU cache |
 | `FEDERATION_CACHE_CLEANUP_INTERVAL_MS` | integer | `300000` | no | Interval (ms) between federation cache cleanup passes |
@@ -352,7 +355,7 @@ npm run config:check      # what CI runs: schema covers src/, generated files ar
 | `GEO_BLOCKED_COUNTRIES` | list (comma-separated) | — | no | Comma-separated ISO 3166-1 alpha-2 country codes whose requests are blocked (e.g. `RU,IR,KP`) |
 | `GEO_STRICT_MODE` | boolean | `true` | no | When the GeoIP database is unavailable or a lookup fails, block () or allow () the request |
 | `GEOIP_DB_PATH` | string | — | no | Deprecated alias for `MAXMIND_DB_PATH`. Read only when `MAXMIND_DB_PATH` is unset **Deprecated** — use `MAXMIND_DB_PATH`. |
-| `MAXMIND_DB_PATH` | string | `./data/GeoLite2-Country.mmdb` | no | Path to the MaxMind GeoLite2-Country binary database file |
+| `MAXMIND_DB_PATH` | string | — | no | Path to the MaxMind GeoLite2-Country binary database file. Defaults to `<DATA_DIR>/GeoLite2-Country.mmdb` |
 
 ---
 
@@ -362,7 +365,8 @@ npm run config:check      # what CI runs: schema covers src/, generated files ar
 |---|---|---|---|---|
 | `ABUSE_ANOMALY_THRESHOLD` | number | `0.8` | no | Anomaly score (0–1) above which a request pattern is flagged as anomalous Range: 0–1. |
 | `ABUSE_BLOCK_DURATION_MS` | integer | `86400000` | no | Duration (ms) a flagged IP remains in the suspicious list |
-| `ABUSE_DB_PATH` | string | — | no | Optional path to a persistent SQLite file for abuse-detection tracking. If unset, tracking is in-memory only |
+| `ABUSE_BLOCKLIST_CACHE_TTL_MS` | integer | `10000` | no | How long (ms) each instance caches the `blocked_ips` table. A block created on one instance takes effect on the others within this window Minimum: 0. |
+| `ABUSE_DB_PATH` | string | — | no | Path of a legacy JSON blocklist to import into the `blocked_ips` table on first start (the file is renamed to `*.migrated` afterwards). Defaults to `<DATA_DIR>/blockedIps.json` |
 | `ABUSE_PATTERN_THRESHOLD` | integer | `5` | no | Number of repeated suspicious patterns that triggers the pattern-detection signal Minimum: 1. |
 | `ABUSE_SUSPICIOUS_THRESHOLD` | integer | `10` | no | Number of requests within `ABUSE_WINDOW_MS` that triggers the burst-detection signal |
 | `ABUSE_VELOCITY_THRESHOLD` | integer | `30` | no | Requests within `ABUSE_VELOCITY_WINDOW_MS` that trigger the velocity signal Minimum: 1. |
@@ -392,7 +396,7 @@ npm run config:check      # what CI runs: schema covers src/, generated files ar
 | Variable | Type | Default | Required? | Effect |
 |---|---|---|---|---|
 | `AWS_REGION` | string | `us-east-1` | no | AWS region used for S3 backup uploads (and KMS if applicable) |
-| `BACKUP_DIR` | string | `./data/backups` | no | Local directory where encrypted database backup files are written |
+| `BACKUP_DIR` | string | — | no | Local directory where encrypted database backup files are written. Defaults to `<DATA_DIR>/backups` |
 | `BACKUP_INTERVAL_MS` | integer | `86400000` | no | Interval (ms) between automatic backup runs |
 | `BACKUP_S3_BUCKET` | string | — | no | S3 bucket name for off-site backup upload. When unset, backups are local only |
 | `BACKUP_S3_PREFIX` | string | `backups/` | no | Key prefix used when uploading backup files to S3 |
@@ -476,6 +480,7 @@ npm run config:check      # what CI runs: schema covers src/, generated files ar
 | `COMPRESSION_THRESHOLD_BYTES` | integer | `1024` | no | Minimum response size (bytes) before compression is applied |
 | `CSP_REPORT_ONLY` | boolean | `false` | no | When `true`, CSP violations are reported but not enforced |
 | `CSP_REPORT_URI` | string | `/csp-report` | no | URI to which CSP violation reports are sent |
+| `CHANGELOG_JSON_PATH` | string | — | no | Path to the generated machine-readable changelog served by `/changelog`. Defaults to `src/generated/changelog.json`, produced by `npm run changelog:json` |
 | `ENABLE_CHANGELOG_ENDPOINT` | boolean | `false` | no | Mount the public `/changelog` endpoint |
 | `FEATURE_FLAGS` | string | — | no | JSON object of feature-flag overrides, e.g. `{"newDonationFlow":true}`. See [docs/feature-flags-runtime.md](./feature-flags-runtime.md) |
 | `FEDERATION_DOMAIN` | string | — | no | Domain used for Stellar federation lookups |
@@ -510,6 +515,19 @@ npm run config:check      # what CI runs: schema covers src/, generated files ar
 ---
 
 <!-- END GENERATED: env reference -->
+
+### API documentation exposure
+
+`API_DOCS_MODE=public` serves Swagger UI at `/api/docs` and a spec without admin paths
+at `/api/openapi.json`. Use `authenticated` to require a valid API key for the full
+spec and Swagger assets, or `disabled` to turn off those endpoints. The Swagger page
+and assets receive their own CSP. The JSON spec and other API routes keep the
+strict API policy. To export the public spec to a file, run
+`npm run openapi:generate -- --public /tmp/openapi-public.json`.
+
+Explicit legacy `API_DOCS_PUBLIC` settings still apply in production when the new
+setting is absent. See the [cache inventory](request-cache-inventory.md) for API-key
+revocation settings and propagation limits.
 
 ---
 

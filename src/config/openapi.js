@@ -268,8 +268,18 @@ function sortObjectKeys(obj) {
 // Sort spec keys for byte-stable output
 spec = sortObjectKeys(spec);
 
+const publicSpec = {
+  ...spec,
+  paths: Object.fromEntries(Object.entries(spec.paths)
+    .filter(([route]) => !route.split('/').includes('admin'))),
+};
+const swaggerUiPublicSetup = swaggerUi.setup(publicSpec, {
+  customSiteTitle: 'Stellar Micro-Donation API Docs',
+});
+
 /** Express middleware array for serving Swagger UI */
-const swaggerUiMiddleware = swaggerUi.serve;
+const swaggerUiMiddleware = swaggerUi.serveFiles(spec);
+const swaggerUiPublicMiddleware = swaggerUi.serveFiles(publicSpec);
 
 /**
  * Express handler that renders the Swagger UI page.
@@ -279,4 +289,4 @@ const swaggerUiSetup = swaggerUi.setup(spec, {
   customSiteTitle: 'Stellar Micro-Donation API Docs',
 });
 
-module.exports = { spec, swaggerUiMiddleware, swaggerUiSetup, sortObjectKeys };
+module.exports = { spec, publicSpec, swaggerUiMiddleware, swaggerUiSetup, swaggerUiPublicSetup, swaggerUiPublicMiddleware, sortObjectKeys };

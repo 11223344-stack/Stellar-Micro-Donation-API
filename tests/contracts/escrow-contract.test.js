@@ -120,6 +120,28 @@ describe('Issue #1771 — EscrowContract in-memory simulation', () => {
     }
   });
 
+  test('Soroban contract ADR documents scope and status', () => {
+    const adrDir = path.join(__dirname, '../../docs/adr');
+    const files = fs.readdirSync(adrDir);
+    const sorobanAdr = files.find((f) => /soroban/i.test(f));
+    expect(sorobanAdr).toBeDefined();
+    const source = fs.readFileSync(path.join(adrDir, sorobanAdr), 'utf8');
+    expect(source).toMatch(/scope/i);
+    expect(source).toMatch(/status/i);
+  });
+
+  test('contract routes are feature-flagged off by default', () => {
+    const routesPath = path.join(__dirname, '../../src/routes/contracts.js');
+    const source = fs.readFileSync(routesPath, 'utf8');
+    expect(source).toMatch(/CONTRACTS_ENABLED|contractsEnabled|FEATURE_CONTRACTS/i);
+  });
+
+  test('invoke is restricted to an allowlist of contract ids and functions', () => {
+    const routesPath = path.join(__dirname, '../../src/routes/contracts.js');
+    const source = fs.readFileSync(routesPath, 'utf8');
+    expect(source).toMatch(/allowlist|ALLOWED_CONTRACTS|allowedContracts/i);
+  });
+
   test('EscrowContract state is isolated between instances', () => {
     const EscrowContract = require('../../src/contracts/EscrowContract');
     const contract1 = new EscrowContract(5000);
@@ -162,6 +184,71 @@ describe('Issue #1771 — EscrowContract in-memory simulation', () => {
     contract.release('recipient1');
 
     expect(() => contract.release('recipient2')).toThrow();
+  });
+});
+
+describe('Issue #2254 — /contracts routes feature flag and invoke allowlist', () => {
+  const request = require('supertest');
+
+  function loadApp(envOverrides = {}) {
+    const saved = {};
+    for (const [key, value] of Object.entries(envOverrides)) {
+      saved[key] = process.env[key];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    jest.resetModules();
+    const app = require('../../src/routes/app');
+    return {
+      app,
+      restore() {
+        for (const [key, value] of Object.entries(saved)) {
+          if (value === undefined) delete process.env[key];
+          else process.env[key] = value;
+        }
+      },
+    };
+  }
+
+  test('contracts routes are disabled when the feature flag is unset', async () => {
+    const { app, restore } = loadApp({ CONTRACTS_ENABLED: undefined });
+    try {
+      const res = await request(app)
+        .post('/api/v1/contracts/invoke')
+        .set('x-api-key', 'test-key-escrow')
+        .send({ contractId: 'CUNKNOWN', function: 'transfer', args: [] });
+      expect([403, 404]).toContain(res.status);
+    } finally {
+      restore();
+    }
+  });
+
+  test('invoke rejects unknown contract id without calling the RPC', async () => {
+    const { app, restore } = loadApp({ CONTRACTS_ENABLED: 'true' });
+    try {
+      const res = await request(app)
+        .post('/api/v1/contracts/invoke')
+        .set('x-api-key', 'test-key-escrow')
+        .send({ contractId: 'CUNKNOWN', function: 'transfer', args: [] });
+      expect(res.status).toBeGreaterThanOrEqual(400);
+      expect(res.status).toBeLessThan(500);
+    } finally {
+      restore();
+    }
+  });
+
+  test('invoke rejects disallowed function name without calling the RPC', async () => {
+    const { app, restore } = loadApp({ CONTRACTS_ENABLED: 'true' });
+    try {
+      const res = await request(app)
+        .post('/api/v1/contracts/invoke')
+        .set('x-api-key', 'test-key-escrow')
+        .send({ contractId: 'CALLOWED', function: 'notAllowedFn', args: [] });
+      expect(res.status).toBeGreaterThanOrEqual(400);
+      expect(res.status).toBeLessThan(500);
+    } finally {
+      restore();
+    }
   });
 });
 

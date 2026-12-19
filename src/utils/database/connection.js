@@ -7,6 +7,7 @@
  * `this` is the Database class at call time.
  */
 
+const path = require('path');
 const {
   DEFAULT_POOL_SIZE,
   DEFAULT_POOL_MIN,
@@ -20,6 +21,32 @@ const {
 const sqlite3 = require('sqlite3').verbose();
 const { DatabaseError } = require('../errors');
 const { withTimeout, TIMEOUT_DEFAULTS } = require('../timeoutHandler');
+
+/**
+ * Resolve the active SQLite database path.
+ * Honors process.env.DB_PATH when set, falling back to the default DB_PATH.
+ * This is the single source of truth shared by the connection layer,
+ * BackupService, and admin routes.
+ *
+ * @returns {string} Absolute path to the SQLite database file.
+ */
+function resolveDbPath() {
+  const configured = process.env.DB_PATH;
+  if (typeof configured === 'string' && configured.trim() !== '') {
+    return path.resolve(configured.trim());
+  }
+  return DB_PATH;
+}
+
+/**
+ * Get the currently configured database path (evaluated at call time so
+ * runtime changes to process.env.DB_PATH are respected).
+ *
+ * @returns {string} Absolute path to the SQLite database file.
+ */
+function getDbPath() {
+  return resolveDbPath();
+}
 
 class ConnectionMethods {
   static get poolState() {
@@ -204,7 +231,7 @@ class ConnectionMethods {
     try {
       const db = await withTimeout(
         new Promise((resolve, reject) => {
-          const connection = new sqlite3.Database(DB_PATH, (err) => {
+          const connection = new sqlite3.Database(resolveDbPath(), (err) => {
             if (err) {
               reject(new DatabaseError('Failed to connect to database', err));
             } else {
@@ -350,4 +377,9 @@ class ConnectionMethods {
   }
 }
 
+ConnectionMethods.resolveDbPath = resolveDbPath;
+ConnectionMethods.getDbPath = getDbPath;
+
 module.exports = ConnectionMethods;
+module.exports.resolveDbPath = resolveDbPath;
+module.exports.getDbPath = getDbPath;

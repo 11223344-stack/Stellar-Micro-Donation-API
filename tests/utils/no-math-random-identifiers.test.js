@@ -15,7 +15,7 @@ const SRC = path.join(__dirname, '..', '..', 'src');
 const ALLOWLIST = new Set([
   'utils/log.js',
   'services/StellarService.js',
-  'services/RecurringDonationScheduler.js',
+  'services/recurring/scheduleMath.js',
   'services/MockStellarService.js',
   'services/mock/fees.js',
   'services/mock/payments.js',

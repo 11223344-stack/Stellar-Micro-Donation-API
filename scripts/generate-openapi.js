@@ -12,7 +12,7 @@
 const fs = require('fs');
 const path = require('path');
 const yaml = require('js-yaml');
-const { spec, sortObjectKeys } = require('../src/config/openapi');
+const { spec, publicSpec, sortObjectKeys } = require('../src/config/openapi');
 
 /**
  * Attempt to locate the source file and line for a YAML parse error.
@@ -117,6 +117,14 @@ function collectJsFiles(dir) {
     }
   }
   return results;
+}
+
+const publicFlag = process.argv.indexOf('--public');
+if (publicFlag !== -1) {
+  const output = process.argv[publicFlag + 1];
+  if (!output || output.startsWith('-')) throw new Error('Usage: generate-openapi.js --public <output.json>');
+  fs.writeFileSync(output, JSON.stringify(sortObjectKeys(publicSpec), null, 2) + '\n');
+  return;
 }
 
 // Ensure deterministic output by sorting all object keys

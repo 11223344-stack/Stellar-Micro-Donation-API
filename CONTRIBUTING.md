@@ -264,6 +264,8 @@ A PR can merge to `main` only when these CI jobs pass (`.github/workflows/ci.yml
 
 Branch protection on `main` that requires these checks, and requires branches to be up to date before merging, is set by a repository admin. See issue #1978.
 
+Keep pull requests focused on one issue so each change can be reviewed and reverted independently. A repository admin must configure the required checks, up-to-date branch rule, approval requirement, and no-force-push rule in GitHub settings; this document and CI workflow cannot activate those host-level rules.
+
 When the PR is ready:
 - Reference the issue with `Closes #<number>` in the PR description.
 - Fill in the PR template (summary, testing notes, breaking changes).
