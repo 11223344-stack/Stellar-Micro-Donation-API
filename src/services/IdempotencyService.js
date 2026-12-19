@@ -11,10 +11,115 @@
 
 const crypto = require('crypto');
 const Database = require('../utils/database');
+const MemoEncryptionService = require('./MemoEncryptionService');
+
+// Fields that must never be persisted in plaintext in the idempotency cache.
+const SENSITIVE_FIELDS = new Set([
+  'memo',
+  'memoText',
+  'encryptedMemo',
+  'donorName',
+  'donorEmail',
+  'donorPhone',
+  'donorAddress',
+  'name',
+  'email',
+  'phone',
+  'address',
+  'street',
+  'city',
+  'state',
+  'zip',
+  'postalCode',
+  'transaction',
+  'transactionDetails',
+  'transactionHash',
+  'rawTransaction',
+  'xdr',
+  'envelopeXdr',
+  'resultXdr'
+]);
 
 class IdempotencyService {
   constructor() {
     this.DEFAULT_TTL = 24 * 60 * 60 * 1000; // 24 hours in milliseconds
+  }
+
+  /**
+   * Minimise a response before persisting it: strip sensitive fields
+   * (memos, donor PII, raw transaction details) and keep only what is
+   * needed to replay the response (status, resource id, minimal body).
+   * @param {*} response - Response object to cache
+   * @returns {Object} Minimised response
+   */
+  minimiseResponse(response) {
+    if (response === null || typeof response !== 'object') {
+      return { body: response };
+    }
+
+    const minimise = (value) => {
+      if (Array.isArray(value)) {
+        return value.map(minimise);
+      }
+      if (value && typeof value === 'object') {
+        const out = {};
+        for (const [key, val] of Object.entries(value)) {
+          if (SENSITIVE_FIELDS.has(key)) {
+            // Replace sensitive values with a non-reversible reference marker
+            out[key] = '[redacted]';
+          } else {
+            out[key] = minimise(val);
+          }
+        }
+        return out;
+      }
+      return value;
+    };
+
+    const minimised = minimise(response);
+
+    // Ensure status and resource id are retained for replay
+    const result = { ...minimised };
+    if (result.status === undefined && response.status !== undefined) {
+      result.status = response.status;
+    }
+    if (result.id === undefined && response.id !== undefined) {
+      result.id = response.id;
+    }
+    return result;
+  }
+
+  /**
+   * Encrypt a minimised response for storage.
+   * @param {Object} response
+   * @returns {string} Encrypted payload string
+   */
+  encryptResponse(response) {
+    const minimised = this.minimiseResponse(response);
+    const json = JSON.stringify(minimised);
+    return MemoEncryptionService.encryptSensitivePayload(json);
+  }
+
+  /**
+   * Decrypt a stored response, falling back to legacy plaintext JSON rows.
+   * @param {string} stored
+   * @returns {Object} Parsed response
+   */
+  decryptResponse(stored) {
+    if (stored === null || stored === undefined || stored === '') {
+      return {};
+    }
+    try {
+      const decrypted = MemoEncryptionService.decryptSensitivePayload(stored);
+      return JSON.parse(decrypted);
+    } catch (err) {
+      // Legacy plaintext row (or already-decrypted JSON)
+      try {
+        return JSON.parse(stored);
+      } catch (parseErr) {
+        return {};
+      }
+    }
   }
 
   /**
@@ -78,12 +183,13 @@ class IdempotencyService {
    * @returns {Promise<void>}
    */
   async complete(idempotencyKey, response, apiKeyId = null, userId = null) {
+    const encrypted = this.encryptResponse(response);
     await Database.run(
       `UPDATE idempotency_keys
        SET response = ?, status = 'completed', userId = ?
        WHERE idempotencyKey = ?
          AND (apiKeyId = ? OR (apiKeyId IS NULL AND ? IS NULL))`,
-      [JSON.stringify(response), userId, idempotencyKey, apiKeyId, apiKeyId]
+      [encrypted, userId, idempotencyKey, apiKeyId, apiKeyId]
     );
   }
 
@@ -101,12 +207,13 @@ class IdempotencyService {
    */
   async store(idempotencyKey, requestHash, response, userId = null, apiKeyId = null) {
     const expiresAt = new Date(Date.now() + this.DEFAULT_TTL).toISOString();
+    const encrypted = this.encryptResponse(response);
 
     await Database.run(
       `INSERT OR REPLACE INTO idempotency_keys
        (apiKeyId, idempotencyKey, requestHash, response, status, userId, createdAt, expiresAt)
        VALUES (?, ?, ?, ?, 'completed', ?, CURRENT_TIMESTAMP, ?)`,
-      [apiKeyId, idempotencyKey, requestHash, JSON.stringify(response), userId, expiresAt]
+      [apiKeyId, idempotencyKey, requestHash, encrypted, userId, expiresAt]
     );
   }
 
@@ -138,7 +245,7 @@ class IdempotencyService {
     }
 
     return {
-      response: JSON.parse(record.response),
+      response: this.decryptResponse(record.response),
       requestHash: record.requestHash,
       createdAt: record.createdAt,
       isIdempotent: true
@@ -181,7 +288,7 @@ class IdempotencyService {
 
     return {
       idempotencyKey: record.idempotencyKey,
-      response: JSON.parse(record.response),
+      response: this.decryptResponse(record.response),
       createdAt: record.createdAt,
       isDuplicate: true
     };
@@ -246,6 +353,15 @@ class IdempotencyService {
     );
 
     return result.changes || 0;
+  }
+
+  /**
+   * Purge any expired rows, including pending reservations that never completed,
+   * so no cached response outlives the TTL window.
+   * @returns {Promise<number>} Number of records deleted
+   */
+  async purgeExpired() {
+    return this.cleanupExpired();
   }
 
   /**
