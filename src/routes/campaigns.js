@@ -340,7 +340,7 @@ router.get('/:id/impact', asyncHandler(async (req, res, next) => {
  */
 router.get('/:id/progress/stream', requireApiKey, asyncHandler(async (req, res, next) => {
   const log = require('../utils/log');
-  const { v4: uuidv4 } = require('uuid');
+  const { randomUUID: uuidv4 } = require('crypto');
   const SseManager = require('../services/SseManager');
   
   const campaignId = req.params.id;

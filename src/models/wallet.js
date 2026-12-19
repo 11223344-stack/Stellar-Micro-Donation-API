@@ -3,7 +3,7 @@
  * No longer reads from or writes to data/wallets.json.
  */
 
-const { v4: uuidv4 } = require('uuid');
+const { randomUUID: uuidv4 } = require('crypto');
 const Database = require('../utils/database');
 
 /** Encrypted field names on wallet records */

@@ -9,7 +9,7 @@
  * - Performance-optimized context handling
  */
 
-const { v4: uuidv4 } = require('uuid');
+const { randomUUID: uuidv4 } = require('crypto');
 const log = require('./log');
 
 /**
