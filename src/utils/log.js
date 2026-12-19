@@ -42,6 +42,26 @@ const LOG_FORMAT = logConfig.format || 'text'; // json | text
 const SAMPLE_RATE = typeof logConfig.sampleRate === 'number' ? logConfig.sampleRate : 1.0;
 
 /**
+ * Last line of defence: Stellar secret seeds are base32 strings starting with "S"
+ * followed by 55 characters from the base32 alphabet. If a seed ever reaches the
+ * logger (e.g. embedded in a free-form message or an unmasked field), it is
+ * scrubbed here before anything is written to console or file.
+ */
+const STELLAR_SECRET_SEED_REGEX = /\bS[A-Z2-7]{55}\b/g;
+const STELLAR_SECRET_REDACTION_TOKEN = '[STELLAR_SECRET_REDACTED]';
+
+/**
+ * Replace any Stellar secret seed occurrences in a string with a redaction token.
+ * Non-string values are returned unchanged.
+ */
+function redactStellarSecrets(value) {
+  if (typeof value !== 'string') {
+    return value;
+  }
+  return value.replace(STELLAR_SECRET_SEED_REGEX, STELLAR_SECRET_REDACTION_TOKEN);
+}
+
+/**
  * Standard log fields for structured logging
  * These fields provide consistent context across all logs
  */
@@ -233,9 +253,13 @@ function buildLogEntry(level, scope, message, meta = {}) {
   const context = getContext();
 
   // eslint-disable-next-line no-control-regex
-  const sanitizedScope = typeof scope === 'string' ? scope.replace(/[\x00-\x1F\x7F]/g, '') : scope;
+  const sanitizedScope = typeof scope === 'string'
+    ? redactStellarSecrets(scope.replace(/[\x00-\x1F\x7F]/g, ''))
+    : scope;
   // eslint-disable-next-line no-control-regex
-  const sanitizedMessage = typeof message === 'string' ? message.replace(/[\x00-\x1F\x7F]/g, '') : message;
+  const sanitizedMessage = typeof message === 'string'
+    ? redactStellarSecrets(message.replace(/[\x00-\x1F\x7F]/g, ''))
+    : message;
 
   // Merge metadata with context, with metadata taking precedence
   const mergedMeta = maskSensitiveData(meta);
@@ -282,7 +306,7 @@ function buildLogEntry(level, scope, message, meta = {}) {
  * Format log entry as structured JSON
  */
 function formatJson(logEntry) {
-  return safeStringify(logEntry);
+  return redactStellarSecrets(safeStringify(logEntry));
 }
 
 /**
@@ -312,7 +336,7 @@ function formatText(logEntry) {
     meta[key] = metaData[key];
   });
 
-  return `${base} ${safeStringify(meta)}`;
+  return redactStellarSecrets(`${base} ${safeStringify(meta)}`);
 }
 
 /**
@@ -437,5 +461,8 @@ module.exports = {
   isDebugMode,
   STANDARD_FIELDS,
   formatJson,
-  formatText
+  formatText,
+  redactStellarSecrets,
+  STELLAR_SECRET_SEED_REGEX,
+  STELLAR_SECRET_REDACTION_TOKEN
 };

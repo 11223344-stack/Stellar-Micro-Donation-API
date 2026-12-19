@@ -323,17 +323,22 @@ function maskSensitiveData(data, options = {}) {
   const masked = {};
   
   for (const [key, value] of Object.entries(data)) {
+    // Redact Stellar secret seeds embedded in the key name itself
+    const safeKey = maskStellarSecretsInString(key);
+
     // Check if key indicates sensitive data
     if (isSensitiveKey(key)) {
-      masked[key] = maskValue(value, showPartial ? { showFirst: 4, showLast: 4 } : {});
+      masked[safeKey] = maskValue(value, showPartial ? { showFirst: 4, showLast: 4 } : {});
     } else if (typeof value === 'object' && value !== null) {
-      masked[key] = maskSensitiveData(value, { ...options, currentDepth: currentDepth + 1 });
+      masked[safeKey] = maskSensitiveData(value, { ...options, currentDepth: currentDepth + 1 });
     } else if (typeof value === 'string') {
-      masked[key] = maskStringValue(value, { showPartial });
+      masked[safeKey] = maskStringValue(value, { showPartial });
     } else if (isSensitiveValue(value)) {
-      masked[key] = maskValue(value, showPartial ? { showFirst: 4, showLast: 4 } : {});
+      masked[safeKey] = maskValue(value, showPartial ? { showFirst: 4, showLast: 4 } : {});
     } else {
-      masked[key] = value;
+      // Non-string primitives (numbers, booleans, bigint, etc.) are coerced to
+      // strings so a secret seed can never slip through as a raw value.
+      masked[safeKey] = typeof value === 'symbol' ? value : maskStellarSecretsInString(String(value));
     }
   }
   
@@ -350,7 +355,9 @@ function maskError(error) {
   
   const masked = {
     name: error.name,
-    message: error.message,
+    message: typeof error.message === 'string'
+      ? maskStellarSecretsInString(error.message)
+      : error.message,
     code: error.code,
   };
   
@@ -361,6 +368,7 @@ function maskError(error) {
       return line.replace(STELLAR_SECRET_PATTERN, STELLAR_SECRET_REDACTED);
     }).join('\n');
   }
+=======
   
   // Mask any additional properties
   const additionalProps = Object.keys(error).filter(
